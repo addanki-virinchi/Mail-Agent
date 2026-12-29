@@ -1,0 +1,85 @@
+name: Mail-Agent
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Check to run
+        type: choice
+        default: tests
+        options:
+          - tests
+          - gemini
+          - openai-fallback
+          - smtp-test
+          - worker
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'workflow_dispatch' && inputs.check != 'worker' && inputs.check != 'smtp-test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run local tests
+        run: python -m unittest -v
+      - name: Check Gemini
+        if: github.event_name == 'workflow_dispatch' && inputs.check == 'gemini'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+        run: python model_check.py
+      - name: Check OpenAI fallback (paid)
+        if: github.event_name == 'workflow_dispatch' && inputs.check == 'openai-fallback'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python model_check.py --force-fallback
+  worker:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.check == 'worker' || inputs.check == 'smtp-test'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: mail-agent-worker
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run mail worker in test mode
+        env:
+          CHECK: ${{ inputs.check }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GMAIL_ADDRESS: ${{ vars.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          NOTIFICATION_EMAIL: ${{ vars.NOTIFICATION_EMAIL }}
+          MAIL_START_DATE: ${{ vars.MAIL_START_DATE }}
+          MAIL_TIMEZONE: ${{ vars.MAIL_TIMEZONE }}
+          MAIL_TRACKER_TAB: ${{ vars.MAIL_TRACKER_TAB }}
+          TRACKER_SHEET_ID: ${{ vars.TRACKER_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          MAIL_AGENT_WEB_URL: ${{ vars.MAIL_AGENT_WEB_URL }}
+        run: |
+          if [ "$CHECK" = "smtp-test" ]; then
+            python mail_worker.py --smtp-test
+          else
+            python mail_worker.py
+          fi

@@ -1,0 +1,112 @@
+# Mail-Agent
+
+## Model connection checks
+
+Run these commands in PowerShell from the Mail-Agent folder. The local tests use mocked API calls and do not need keys.
+
+```powershell
+python -m venv .venv
+& .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+& .\.venv\Scripts\python.exe -m unittest -v
+```
+
+Paste the API keys into the local `.env` file beside this README. If you are working from a fresh clone, copy `.env.example` to `.env` first. Git ignores `.env`. The model check also accepts values from your shell environment, which take precedence.
+
+```powershell
+& .\.venv\Scripts\python.exe model_check.py
+```
+
+You should see the Gemini model name in the log and a short reply to a sample prompt. The model setting is optional and defaults to [Gemini 3.1 Flash-Lite](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite), which Google lists on its free tier.
+
+For the live fallback check, first set a monthly spend limit for the OpenAI API project and enable hard enforcement if you want the limit to stop requests. Use a key from that project. [OpenAI project spend limits](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform)
+
+```powershell
+& .\.venv\Scripts\python.exe model_check.py --force-fallback
+```
+
+This simulates a Gemini rate limit, makes one paid OpenAI request and prints the reply. The log should show `gpt-6.2-sol`. The regular model function uses OpenAI at medium reasoning effort only after a Gemini rate limit, timeout or server error.
+
+## Test the mail worker locally
+
+From the project folder, install the updated requirements and run the offline tests.
+
+```powershell
+& .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+& .\.venv\Scripts\python.exe -m unittest -v
+```
+
+For a live read-only check, fill in `GMAIL_APP_PASSWORD` in `.env`. Mail-Agent starts with the first day of the current month. You can extend the scan to an earlier date with `MAIL_START_DATE` in `YYYY-MM-DD` format. Set `MAIL_TIMEZONE` if you want to use a timezone other than UTC. The address fields are prefilled.
+
+```powershell
+& .\.venv\Scripts\python.exe mail_worker.py --dry-run
+```
+
+The dry run prints message counts from Gmail Sent and All Mail. It uses read-only access and skips Google Sheets, model calls, and SMTP.
+
+## GitHub Actions
+
+Put the Mail-Agent files at the root of a private GitHub repository. The mail workflow is `.github/workflows/mail-agent.yml`. Push it to the default branch to enable manual and scheduled runs. `.github/workflows/render-ci-cd.yml` runs the offline tests on pushes and pull requests. [Run a workflow manually](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+
+Open **Settings → Secrets and variables → Actions** in that repository. Add the entries needed for the checks you want to run. GitHub reads them directly from the repository settings. Keep the filled-in `.env` on your computer. [Configure GitHub Actions secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
+
+| Where | Name | Value |
+| --- | --- | --- |
+| Secrets | `GEMINI_API_KEY` | Gemini API key |
+| Secrets | `OPENAI_API_KEY` | OpenAI API key |
+| Secrets | `GMAIL_APP_PASSWORD` | App password for the sending Gmail account |
+| Variables | `GEMINI_MODEL` | Optional model override |
+| Variables | `GMAIL_ADDRESS` | Sending Gmail address, as shown in `.env.example` |
+| Variables | `NOTIFICATION_EMAIL` | Test recipient, as shown in `.env.example` |
+| Secrets | `GOOGLE_SERVICE_ACCOUNT_JSON` | Full JSON key for the service account |
+| Variables | `TRACKER_SHEET_ID` | Spreadsheet ID from its URL |
+| Variables | `MAIL_START_DATE` | Optional earlier date for importing historical mail |
+| Variables | `MAIL_TIMEZONE` | Optional IANA timezone for the monthly report, follow-up times, and daily email limit. Default is UTC |
+| Variables | `MAIL_TRACKER_TAB` | Optional tab name. Default is `Mail Agent Test` |
+| Variables | `MAIL_AGENT_WEB_URL` | HTTPS URL of the Render dashboard, included in notifications |
+| Secrets | `RENDER_DEPLOY_HOOK_URL` | Render dashboard deploy hook, used after CI passes |
+
+Enable 2-Step Verification on the sending account and create an app password for the SMTP test. [Google app password setup](https://support.google.com/mail/answer/185833)
+
+Open **Actions → Mail-Agent → Run workflow** and choose `smtp-test` to send one test message to `NOTIFICATION_EMAIL`. This also requires the tracker because it shares the worker's email limit. The `gemini` and `openai-fallback` options run the model checks. The latter makes a paid request.
+
+For the worker, enable the Google Sheets API for the service account project and share the spreadsheet with the service account email as an Editor. The app and worker use the same test tracker, Events, Drafts, Approvals, and Backlog tabs. Give edit access only to trusted owners and the service account. Keep the same tracker tab across runs so Mail-Agent retains send and quota history. [Google Sheets service account setup](https://docs.gspread.org/en/latest/oauth2.html#for-bots-using-service-account)
+
+Choose `worker` from the manual workflow menu to run the first check. GitHub then schedules it at minutes 07 and 37 of each hour after the workflow lands on the default branch. Scheduled runs can be delayed. [Scheduled workflow behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+
+All worker emails go to `NOTIFICATION_EMAIL`. Follow-ups are standalone previews with the original contact in the body. The due-date calculation uses Monday through Friday. A digest goes out on weekdays with due items after 08:00 local time. Previews start after 10:00 and at least one hour after the digest. Set a tracker row's **Status** to `hold`, `called`, or `not a job` to stop its previews.
+
+If a job fails during a send, the Events tab may show `reserved`. Check delivery before clearing it because subsequent runs skip that send.
+
+### Backlog and daily limit
+
+On its first worker run each month, Mail-Agent emails the notification address a snapshot of the number of unique recipients who still need a first follow-up, split between due contacts and contacts still in the two-business-day waiting period. The dashboard refreshes the counts and the full address list each run. It uses the configured Gmail account's Sent and All Mail from the first of the current month through today. Existing tracked applications from earlier months can still receive follow-up previews.
+
+Mail-Agent looks for manually sent follow-ups by Gmail thread, reply headers, or a recognizable follow-up subject at the same address. A new standalone message with an unrelated subject may go unmatched. The report leaves out closed applications and already-followed addresses, and lists replies awaiting review separately. Test previews leave the original recipient's first-follow-up status unchanged. [Gmail thread IDs](https://developers.google.com/workspace/gmail/imap/imap-extensions#access_to_the_gmail_thread_id_x-gm-thrid)
+
+The hard limit is **400 Mail-Agent emails per calendar day**, including reports, notices, replies, follow-up previews, and the SMTP test. An uncertain SMTP attempt reserves a slot. The worker stops sending when the limit is reached and leaves eligible work for a later day. The limit uses `MAIL_TIMEZONE` and applies to Mail-Agent's own sends. Gmail also has its own account-wide limits. [Gmail sending limits](https://support.google.com/mail/answer/22839)
+
+## Dashboard
+
+Sign in with your dashboard password. Select an application, type an instruction, and click **Preview action**. For example, “called Acme” selects a matching application and proposes marking it called. On a selected application, “don’t follow up” proposes a hold. Open a reply draft to edit it yourself or ask “make it shorter.” Use **Approve** on the review screen to queue the exact action. **Approval activity** shows what the worker did.
+
+The Flask app writes approvals to Sheets and requests a worker run through the GitHub Actions API. The scheduled job also picks up queued approvals if the request fails. The worker checks for a newer reply or a stop before sending an approved reply. Test sends use the single `NOTIFICATION_EMAIL` from GitHub Actions.
+
+### Run Flask locally
+
+After updating the virtual environment from `requirements.txt`, start the app and open `http://localhost:5000`.
+
+```powershell
+& .\.venv\Scripts\python.exe -m flask --app 'web_app:create_app' run
+```
+
+To sign in, set `DASHBOARD_PASSWORD` to a private passphrase of at least 12 characters in `.env`. Set `TRACKER_SHEET_ID` and `GOOGLE_SERVICE_ACCOUNT_JSON` to load your tracker. Enter the service account JSON on one line wrapped in single quotes when storing it in `.env`.
+
+The local dashboard uses the sheet configured in `.env`. For experiments, choose a separate `MAIL_TRACKER_TAB` until you're ready to connect it to your hosted worker.
+
+### Deploy the dashboard to Render
+
+1. In Render, create a **Blueprint** for your GitHub repository using the root `render.yaml`. The free web service uses Gunicorn and checks `/healthz`. [Render Blueprint reference](https://render.com/docs/blueprint-spec)
+2. Set `DASHBOARD_PASSWORD` in Render to your private passphrase. Use the same `TRACKER_SHEET_ID`, `MAIL_TRACKER_TAB`, and `NOTIFICATION_EMAIL` as the mail workflow. Enter the service account JSON as raw JSON in Render. For model rewrites, set the Gemini key and optionally the paid OpenAI fallback key. If you use a custom domain, set `WEB_BASE_URL` in Render to that HTTPS origin.
+3. Set `MAIL_AGENT_GITHUB_REPO` to `owner/repo`, `MAIL_AGENT_GITHUB_REF` to the default branch, and `GITHUB_ACTIONS_TOKEN` to a fine-grained token scoped to that repository with **Actions: Read and write**. Render uses the token to request worker runs after approval. [GitHub workflow dispatch permissions](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
+4. Copy the Render service's deploy hook into the `RENDER_DEPLOY_HOOK_URL` GitHub repository secret. After the Python 3.10 and 3.12 tests pass, a default-branch push or manual **Render CI/CD** run requests deployment of that tested commit. Render reports the deployment status in its dashboard. [Render deploy hooks](https://render.com/docs/deploy-hooks)
+5. Set GitHub's `MAIL_AGENT_WEB_URL` variable to the Render URL. Future notifications will include the dashboard link.

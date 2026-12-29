@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Sign in · Mail-Agent{% endblock %}
+{% block layout %}narrow{% endblock %}
+{% block content %}
+<section class="card centered">
+  <h1>Application inbox</h1>
+  <p class="lede">Review incoming replies, approve drafts, and manage follow-ups.</p>
+  {% if message %}<p class="notice" role="alert">{{ message }}</p>{% endif %}
+  {% if configured is sameas false %}
+    <p class="notice">Set DASHBOARD_PASSWORD to a passphrase of at least 12 characters to open the dashboard.</p>
+  {% else %}
+    <form method="post" action="{{ url_for('login') }}" class="sign-in">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="password">Dashboard password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+    </form>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,136 @@
+import html
+import re
+import unittest
+from dataclasses import replace
+from datetime import date, datetime, timezone
+from unittest.mock import Mock, patch
+
+import httpx
+
+from mail_backlog import Backlog
+from mail_controls import Draft
+from mail_tracker import Application
+from web_app import _dispatch_worker, create_app
+
+PASSWORD = "offline-only-test-passphrase"
+APP = Application(
+    2, "acme.example", "Engineer", "hr@acme.example", "<app@example.net>",
+    datetime(2026, 12, 25, tzinfo=timezone.utc), "replied", "0", "",
+)
+DRAFT = Draft(APP.id, "reply:current", "They asked for a resume.", "Hello, I can send my resume.")
+
+
+class WebAppTests(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app({
+            "TESTING": True, "SECRET_KEY": "test-only", "SESSION_COOKIE_SECURE": False,
+            "DASHBOARD_PASSWORD": PASSWORD,
+        })
+        self.client = self.app.test_client()
+        self.store = Mock()
+        self.store.applications.return_value = {APP.id: APP}
+        self.store.drafts.return_value = {APP.id: DRAFT}
+        self.store.commands.return_value = []
+        self.store.backlog.return_value = Backlog(
+            date(2026, 12, 1), date(2026, 12, 28), ("hr@acme.example",), (), 0, 400
+        )
+        self.store.has_stop.return_value = False
+        store_patch = patch("web_app._controls", return_value=self.store)
+        store_patch.start()
+        self.addCleanup(store_patch.stop)
+
+    def sign_in(self):
+        self.client.get("/")
+        with self.client.session_transaction() as state:
+            csrf = state["csrf"]
+        response = self.client.post("/login", data={"password": PASSWORD, "csrf": csrf})
+        self.assertEqual(response.status_code, 302)
+        with self.client.session_transaction() as state:
+            state["csrf"] = "test-csrf"
+
+    def preview(self, instruction, selected=APP.id, **fields):
+        response = self.client.post("/preview", data={
+            "csrf": "test-csrf", "instruction": instruction, "application": selected, **fields,
+        })
+        text = response.get_data(as_text=True)
+        token = re.search(r'name="token" value="([^"]+)"', text)
+        return response, html.unescape(token[1]) if token else ""
+
+    def test_health_and_dashboard_access(self):
+        self.assertEqual(self.client.get("/healthz").json, {"status": "ok"})
+        self.assertIn(b"Dashboard password", self.client.get("/").data)
+        self.assertEqual(self.client.get("/dashboard").status_code, 302)
+        self.sign_in()
+        dashboard = self.client.get("/dashboard", query_string={"application": APP.id})
+        self.assertIn(b"Tell the agent what to do", dashboard.data)
+        self.assertIn(b"Reply draft", dashboard.data)
+        self.assertIn(b"Month-to-date follow-up backlog", dashboard.data)
+        self.assertIn(b"0 / 400", dashboard.data)
+        self.assertEqual(dashboard.headers["Cache-Control"], "no-store")
+
+    def test_password_login_rejects_wrong_password_and_removed_oauth_route(self):
+        self.client.get("/")
+        with self.client.session_transaction() as state:
+            csrf = state["csrf"]
+        response = self.client.post("/login", data={"password": "wrong", "csrf": csrf})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.client.get("/dashboard").status_code, 302)
+        self.assertEqual(self.client.get("/auth/callback").status_code, 404)
+        self.sign_in()
+        self.app.config["DASHBOARD_PASSWORD"] = "rotated-test-passphrase"
+        self.assertEqual(self.client.get("/dashboard").status_code, 302)
+
+    def test_typed_stop_is_previewed_before_queue_or_dispatch(self):
+        self.sign_in()
+        with patch("web_app._dispatch_worker", return_value=True) as dispatch:
+            response, token = self.preview("called Acme", selected="")
+            self.assertIn(b"Mark as called", response.data)
+            self.store.enqueue.assert_not_called()
+            dispatch.assert_not_called()
+            response = self.client.post("/approve", data={"csrf": "test-csrf", "token": token})
+            self.assertEqual(response.status_code, 302)
+            dispatch.assert_called_once()
+        command = self.store.enqueue.call_args.args[0]
+        self.assertEqual((command.action, command.application_id, command.owner), ("called", APP.id, "owner"))
+
+    def test_rewrite_and_explicit_approval_use_reviewed_text(self):
+        self.sign_in()
+        with (
+            patch("web_app.generate_text", return_value="I can send my resume."),
+            patch("web_app._dispatch_worker", return_value=False),
+        ):
+            response, token = self.preview("make it shorter")
+            self.assertIn(b"I can send my resume.", response.data)
+            self.store.enqueue.assert_not_called()
+            response = self.client.post("/approve", data={"csrf": "test-csrf", "token": token})
+            self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.store.enqueue.call_args.args[0].text, "I can send my resume.")
+
+    def test_approval_rejects_forged_csrf_and_stale_draft(self):
+        self.sign_in()
+        _, token = self.preview("review draft")
+        self.assertEqual(self.client.post("/approve", data={"token": token}).status_code, 400)
+        self.assertEqual(self.client.post("/approve", data={
+            "csrf": "test-csrf", "token": "forged",
+        }).status_code, 400)
+        self.store.drafts.return_value = {APP.id: replace(DRAFT, revision="reply:new")}
+        self.assertEqual(self.client.post("/approve", data={
+            "csrf": "test-csrf", "token": token,
+        }).status_code, 409)
+        self.store.enqueue.assert_not_called()
+
+    def test_dispatch_requests_existing_worker_workflow(self):
+        env = {
+            "MAIL_AGENT_GITHUB_REPO": "owner/mail-agent", "MAIL_AGENT_GITHUB_REF": "main",
+            "GITHUB_ACTIONS_TOKEN": "fake",
+        }
+        with patch.dict("os.environ", env, clear=True), patch(
+            "web_app.httpx.post", return_value=httpx.Response(204)
+        ) as post:
+            self.assertTrue(_dispatch_worker())
+        self.assertTrue(post.call_args.args[0].endswith("/actions/workflows/mail-agent.yml/dispatches"))
+        self.assertEqual(post.call_args.kwargs["json"], {"ref": "main", "inputs": {"check": "worker"}})
+
+
+if __name__ == "__main__":
+    unittest.main()

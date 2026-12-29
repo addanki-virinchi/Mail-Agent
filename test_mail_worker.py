@@ -1,0 +1,290 @@
+import os
+import unittest
+from dataclasses import replace
+from datetime import date, datetime, timedelta
+from email import policy
+from email.parser import BytesParser
+from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
+
+from gmail_mailbox import Gmail, Mail, send_test_email
+from mail_backlog import DAILY_EMAIL_LIMIT, month_backlog
+from mail_controls import Command, Draft
+from mail_tracker import EVENT_HEADERS, TRACKER_HEADERS, Application, Event, Tracker
+from mail_worker import Settings, Worker, _hash, _reply_matches, business_days_after, main
+
+UTC = ZoneInfo("UTC")
+NOW = datetime(2026, 12, 29, 10, 7, tzinfo=UTC)
+APPLIED = datetime(2026, 12, 25, 14, tzinfo=UTC)
+SETTINGS = Settings("me@example.net", "notify@example.net", "test", APPLIED.date(), UTC, "", "", "")
+APP = Application(2, "acme.example", "Engineer", "hr@acme.example", "<app@id>", APPLIED, "waiting", "0", "")
+
+
+def email_at(mid, stamp, *, author, to=SETTINGS.sender, other=""):
+    text = (
+        f"Message-ID: {mid}\r\nFrom: {author}\r\nTo: {to}\r\nSubject: Engineer\r\n"
+        f"{other}\r\nhello"
+    )
+    return Mail(b"1", stamp, BytesParser(policy=policy.default).parsebytes(text.encode()))
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.gmail = Mock()
+        self.gmail.scan.return_value = []
+        self.tracker = Mock()
+        self.tracker.events = {}
+        self.apps = {APP.id: APP}
+        self.tracker.applications.side_effect = self.apps.copy
+        self.tracker.stop.side_effect = lambda app, status: self.apps.update({
+            app.id: replace(app, status=status)
+        })
+
+        def record(key, state, stamp):
+            self.tracker.events[key] = Event(2, state, stamp)
+
+        self.tracker.record.side_effect = record
+        self.tracker.record_manual_followups.side_effect = lambda items: [
+            record(key, "observed", stamp) for key, stamp in items.items()
+        ]
+        self.worker = Worker(SETTINGS, self.gmail, self.tracker)
+        self.worker.now = Mock(return_value=NOW)
+
+    def test_schedule_uses_business_days_and_digest_grace(self):
+        self.assertEqual(business_days_after(APPLIED.date(), 2), NOW.date())
+        with patch("mail_worker.send_test_email") as send:
+            self.worker.now.return_value = NOW.replace(hour=8)
+            self.worker.preview_due_followups(self.apps)
+            self.worker.now.return_value = NOW
+            self.worker.preview_due_followups(self.apps)
+            self.worker.preview_due_followups(self.apps)
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(self.worker.followup_state(APP), (1, date(2027, 1, 5)))
+            self.worker.now.return_value = NOW.replace(year=2027, month=1, day=5, hour=8)
+            self.worker.preview_due_followups(self.apps)
+            self.worker.now.return_value = self.worker.now.return_value.replace(hour=10)
+            self.worker.preview_due_followups(self.apps)
+            self.assertEqual(send.call_count, 4)
+            self.assertEqual(self.worker.followup_state(APP), (2, None))
+            self.assertEqual(self.apps[APP.id].status, "follow-ups complete")
+            self.assertTrue(all(call.args[2] == SETTINGS.recipient for call in send.call_args_list))
+
+    def test_sent_import_skips_worker_notifications_and_deduplicates(self):
+        sent = email_at("<new@id>", NOW, author=SETTINGS.sender, to=APP.contact)
+        notice = email_at(
+            "<test@id>", NOW, author=SETTINGS.sender, to=SETTINGS.recipient,
+            other="X-Mail-Agent: test\r\n",
+        )
+        self.gmail.scan.return_value = [sent, sent, notice]
+        self.worker.import_applications()
+        rows = self.tracker.add.call_args.args[0]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][2:4], [APP.contact, sent.id])
+
+    def test_reply_headers_take_precedence_over_domain(self):
+        other = replace(APP, id="<other@id>", contact="team@different.example")
+        reply = email_at(
+            "<reply@id>", NOW, author=APP.contact,
+            other="In-Reply-To: <other@id>\r\nReferences: <app@id> <other@id>\r\n",
+        )
+        self.assertEqual(_reply_matches(
+            reply, {APP.id: APP, other.id: other},
+            {APP.id, other.id}, {APP.contact}
+        ), [other])
+        self.assertEqual(_reply_matches(
+            reply, self.apps, set(), {"recruiter@acme.example"}
+        ), [APP])
+
+    def test_automatic_acknowledgement_keeps_waiting_and_human_reply_stops(self):
+        automatic = email_at("<auto@id>", NOW, author=APP.contact)
+        human = email_at("<human@id>", NOW, author=APP.contact)
+        self.gmail.scan.return_value = [automatic, human]
+        with patch("mail_worker._classify", side_effect=[
+            ("automatic", "Acknowledged", ""),
+            ("person", "Asked a question.", "Draft answer"),
+        ]), patch("mail_worker.send_test_email") as send:
+            self.worker.process_replies(self.apps.copy())
+        self.assertEqual(self.apps[APP.id].status, "replied")
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[2], SETTINGS.recipient)
+        self.assertIn("Draft answer", send.call_args.args[-1])
+
+    def test_reply_or_hold_added_after_digest_prevents_preview(self):
+        self.tracker.events[f"digest:{NOW.date()}"] = Event(2, "sent", NOW.replace(hour=8))
+        self.gmail.scan.return_value = [email_at("<reply@id>", NOW, author=APP.contact)]
+        with patch("mail_worker.send_test_email") as send:
+            self.worker.preview_due_followups(self.apps.copy())
+            self.gmail.scan.return_value = []
+            self.apps[APP.id] = replace(APP, status="hold")
+            self.worker.preview_due_followups({APP.id: APP})
+        send.assert_not_called()
+        self.assertEqual(self.tracker.events[f"followup:{_hash(APP.id)}:1"].state, "cancelled")
+
+    def test_uncertain_delivery_is_not_retried(self):
+        with patch("mail_worker.send_test_email", side_effect=OSError) as send:
+            with self.assertRaises(OSError):
+                self.worker.notify("key", "test", "body")
+            self.assertFalse(self.worker.notify("key", "test", "body"))
+        self.assertEqual(self.tracker.events["key"].state, "reserved")
+        send.assert_called_once()
+
+    def test_event_reservation_is_loaded_from_sheet_on_next_run(self):
+        with patch("mail_tracker.gspread.service_account_from_dict") as service:
+            book = service.return_value.open_by_key.return_value
+            apps = Mock()
+            log = Mock()
+            book.worksheet.side_effect = lambda name: log if name.endswith(" Events") else apps
+            apps.row_values.return_value = list(TRACKER_HEADERS)
+            log.row_values.return_value = list(EVENT_HEADERS)
+            log.get_all_values.return_value = [list(EVENT_HEADERS)]
+            log.append_row.return_value = {
+                "updates": {"updatedRange": "'Test Events'!A2:C2"}
+            }
+            tracker = Tracker("{}", "fake", "Test")
+            tracker.record("followup:example:1", "reserved", NOW)
+            log.append_row.assert_called_once_with(
+                ["followup:example:1", "reserved", NOW.isoformat()],
+                value_input_option="RAW",
+                insert_data_option="INSERT_ROWS",
+            )
+            log.get_all_values.return_value.append(["followup:example:1", "reserved", NOW.isoformat()])
+            tracker = Tracker("{}", "fake", "Test")
+            self.assertEqual(tracker.events["followup:example:1"], Event(2, "reserved", NOW))
+
+    def test_smtp_uses_only_notification_address(self):
+        with patch("gmail_mailbox.smtplib.SMTP_SSL") as smtp:
+            send_test_email(SETTINGS.sender, SETTINGS.password, SETTINGS.recipient, "Test", APP.contact)
+        mail, sender, recipients = smtp.return_value.__enter__.return_value.send_message.call_args.args
+        self.assertEqual(sender, SETTINGS.sender)
+        self.assertEqual(recipients, [SETTINGS.recipient])
+        self.assertEqual(str(mail["To"]), SETTINGS.recipient)
+        self.assertEqual(mail["X-Mail-Agent"], "test")
+
+    def test_worker_applies_stop_then_skips_approved_reply(self):
+        self.apps[APP.id] = replace(APP, status="replied")
+        controls = Mock()
+        approval = Command("a", "send reply", APP.id, "rev", "Approved text", "owner@example.net")
+        hold = Command("b", "hold", APP.id, "", "", "owner@example.net")
+        controls.commands.return_value = [approval, hold]
+        controls.drafts.return_value = {APP.id: Draft(APP.id, "rev", "Summary", "Raw draft")}
+        self.tracker.set_status.side_effect = self.tracker.stop.side_effect
+        self.worker.controls = controls
+        self.tracker.events["backlog:2026-12-01"] = Event(2, "sent", NOW)
+        with patch("mail_worker.send_test_email") as send:
+            self.worker.run()
+        send.assert_not_called()
+        self.assertEqual(self.apps[APP.id].status, "hold")
+        self.assertIn("skipped", [call.args[1] for call in controls.finish.call_args_list])
+
+    def test_worker_delivers_only_the_approved_text_once_in_test_mode(self):
+        self.apps[APP.id] = replace(APP, status="replied")
+        controls = Mock()
+        command = Command("a", "send reply", APP.id, "rev", "Approved text", "owner@example.net")
+        controls.commands.return_value = [command, replace(command, id="b")]
+        controls.drafts.return_value = {APP.id: Draft(APP.id, "rev", "Summary", "Raw draft")}
+        controls.has_stop.return_value = False
+        self.worker.controls = controls
+        with patch("mail_worker.send_test_email") as send:
+            self.worker.deliver_approvals()
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[2], SETTINGS.recipient)
+        self.assertIn("Approved text", send.call_args.args[-1])
+        self.assertNotIn("Raw draft", send.call_args.args[-1])
+        self.assertEqual([call.args[1] for call in controls.finish.call_args_list], ["done", "done"])
+
+    def test_import_counts_manual_followups_from_the_same_gmail_thread(self):
+        initial = replace(email_at(APP.id, APPLIED, author=SETTINGS.sender, to=APP.contact), thread_id="42")
+        followup = replace(email_at("<followup@id>", NOW, author=SETTINGS.sender, to=APP.contact), thread_id="42")
+        self.gmail.scan.return_value = [followup, initial]
+        self.worker.import_applications()
+        self.tracker.add.assert_called_once_with([])
+        self.assertEqual(self.worker.followup_state(APP), (1, date(2027, 1, 5)))
+        report = month_backlog(self.apps, self.worker.observed, set(), NOW, 0)
+        self.assertEqual(report.total, 0)
+
+    def test_backlog_deduplicates_addresses_and_excludes_other_months_and_replies(self):
+        other = replace(APP, id="<other@id>", contact="hr@acme.example, another@acme.example")
+        waiting = replace(APP, id="<waiting@id>", contact="new@example.net", sent=NOW)
+        old = replace(APP, id="<old@id>", contact="old@example.net", sent=APPLIED.replace(month=11))
+        replied = replace(APP, id="<replied@id>", status="replied", contact="replied@example.net")
+        pending = replace(APP, id="<pending@id>", contact="pending@example.net")
+        apps = {app.id: app for app in (APP, other, waiting, old, replied, pending)}
+        observed = {_hash(other.id): [(NOW, {_hash("another@acme.example")})]}
+        report = month_backlog(apps, observed, {pending.id}, NOW, 399)
+        self.assertEqual(report.due, ("hr@acme.example",))
+        self.assertEqual(report.waiting, ("new@example.net",))
+        self.assertEqual((report.total, report.unresolved, report.emails_remaining), (2, 1, 1))
+
+    def test_backlog_is_emailed_once_and_test_previews_do_not_lower_count(self):
+        self.worker.controls = Mock()
+        self.tracker.events[f"followup:{_hash(APP.id)}:1"] = Event(2, "sent", NOW)
+        with patch("mail_worker.send_test_email") as send:
+            report = self.worker.report_backlog()
+            self.worker.report_backlog()
+        self.assertEqual(report.due, (APP.contact,))
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[2], SETTINGS.recipient)
+        self.assertIn("Unique contacts awaiting a first follow-up: 1", send.call_args.args[-1])
+
+    def test_daily_limit_counts_uncertain_sends_and_resets_next_calendar_day(self):
+        self.tracker.events.update({
+            f"used:{i}": Event(i + 2, "sent", NOW) for i in range(DAILY_EMAIL_LIMIT - 2)
+        })
+        self.tracker.events["uncertain"] = Event(401, "reserved", NOW)
+        self.tracker.events["cancelled"] = Event(402, "cancelled", NOW)
+        with patch("mail_worker.send_test_email") as send:
+            self.assertTrue(self.worker.notify("last", "test", "body"))
+            self.assertFalse(self.worker.notify("over-cap", "test", "body"))
+            self.assertNotIn("over-cap", self.tracker.events)
+            send.assert_called_once()
+            self.worker.now.return_value = NOW + timedelta(days=1)
+            self.assertTrue(self.worker.notify("over-cap", "test", "body"))
+            self.assertEqual(send.call_count, 2)
+
+    def test_local_dry_run_does_not_open_sheets_or_send_mail(self):
+        env = {
+            "GMAIL_ADDRESS": SETTINGS.sender, "NOTIFICATION_EMAIL": SETTINGS.recipient,
+            "GMAIL_APP_PASSWORD": "fake", "MAIL_START_DATE": "2026-12-25",
+        }
+        with (
+            patch("sys.argv", ["mail_worker.py", "--dry-run"]),
+            patch.dict(os.environ, env, clear=True),
+            patch("mail_worker.load_dotenv"),
+            patch("mail_worker.imaplib.IMAP4_SSL"),
+            patch("mail_worker.Gmail", return_value=self.gmail),
+            patch("mail_worker.Tracker") as tracker,
+            patch("mail_worker.send_test_email") as send,
+        ):
+            self.assertEqual(main(), 0)
+        self.assertEqual(self.gmail.scan.call_count, 2)
+        tracker.assert_not_called()
+        send.assert_not_called()
+
+    def test_gmail_scans_new_uids_with_read_only_imap(self):
+        client = Mock()
+        client.list.return_value = (
+            "OK", [b'(\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"',
+                   b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"'],
+        )
+        client.select.return_value = ("OK", [b"1"])
+        client.response.return_value = ("UIDVALIDITY", [b"7"])
+        headers = b"From: someone@acme.example\r\nMessage-ID: <sample@id>\r\n\r\n"
+        client.uid.side_effect = [
+            ("OK", [b"1"]),
+            ("OK", [
+                (b'1 (UID 1 INTERNALDATE "29-Dec-2026 10:00:00 +0000" BODY[HEADER] {75}', headers),
+                b" X-GM-THRID 42)",
+            ]),
+            ("OK", [b"1"]),
+        ]
+        gmail = Gmail(client)
+        first = gmail.scan("all", NOW.date())
+        self.assertIs(gmail.scan("all", NOW.date())[0], first[0])
+        self.assertEqual(first[0].id, "<sample@id>")
+        self.assertEqual(first[0].thread_id, "42")
+        self.assertEqual(client.uid.call_count, 3)
+        client.select.assert_called_with(b'"[Gmail]/All Mail"', readonly=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

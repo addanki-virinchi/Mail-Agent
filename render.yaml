@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: mail-agent
+    runtime: python
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: gunicorn --bind 0.0.0.0:$PORT --threads 4 --timeout 120 'web_app:create_app()'
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.12"
+      - key: FLASK_SECRET_KEY
+        generateValue: true
+      - key: DASHBOARD_PASSWORD
+        sync: false
+      - key: TRACKER_SHEET_ID
+        sync: false
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: MAIL_TRACKER_TAB
+        value: Mail Agent Test
+      - key: NOTIFICATION_EMAIL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: MAIL_AGENT_GITHUB_REPO
+        sync: false
+      - key: MAIL_AGENT_GITHUB_REF
+        sync: false
+      - key: GITHUB_ACTIONS_TOKEN
+        sync: false
