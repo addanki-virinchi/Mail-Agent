@@ -128,6 +128,23 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.tracker.events["key"].state, "reserved")
         send.assert_called_once()
 
+    def test_manual_sample_sends_one_report_for_at_most_three_original_messages(self):
+        self.gmail.scan.return_value = [
+            email_at(f"<{i}@id>", NOW - timedelta(minutes=i), author=SETTINGS.sender, to=f"user{i}@example.net")
+            for i in range(5)
+        ] + [
+            email_at("<notice@id>", NOW, author=SETTINGS.sender, to=SETTINGS.recipient,
+                     other="X-Mail-Agent: test\r\n"),
+        ]
+        with patch("mail_worker.send_test_email") as send:
+            self.assertEqual(self.worker.send_sample("sample-1"), 3)
+            self.worker.send_sample("sample-1")
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[2], SETTINGS.recipient)
+        self.assertIn("user2@example.net", send.call_args.args[-1])
+        self.assertNotIn("user3@example.net", send.call_args.args[-1])
+        self.tracker.add.assert_not_called()
+
     def test_event_reservation_is_loaded_from_sheet_on_next_run(self):
         with patch("mail_tracker.gspread.service_account_from_dict") as service:
             book = service.return_value.open_by_key.return_value

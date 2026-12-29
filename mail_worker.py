@@ -30,6 +30,12 @@ logger = logging.getLogger(__name__)
 COMMON_MAIL_DOMAINS = {"gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com"}
 MAX_REPLY_NOTICES = 10
 MAX_FOLLOWUPS_PER_RUN = 10
+SAMPLE_SIZE = 3
+FOLLOWUP_BODY = (
+    "Hello,\n\n"
+    "I'm following up on my application. Could you let me know if there is an update?"
+    "\n\nThank you for your time."
+)
 ROOT = Path(__file__).resolve().parent
 
 
@@ -277,6 +283,35 @@ class Worker:
     def notify(self, key: str, title: str, body: str, guard=None) -> bool:
         return _send_notification(self.settings, self.tracker, self.now, key, title, body, guard)
 
+    def send_sample(self, run_id: str) -> int:
+        today = self.now().date()
+        self.start_date = today.replace(day=1)
+        since = self.start_date - timedelta(days=1)
+        selected = {}
+        for mail in sorted(self.gmail.scan("sent", since), key=lambda mail: mail.received, reverse=True):
+            contacts = addresses(mail.headers, "To", "Cc", "Bcc")
+            if (
+                not self._recent(mail) or self._is_agent_mail(mail)
+                or not mail.id or mail.id in selected or not contacts
+                or message_ids(mail.headers, "In-Reply-To", "References")
+            ):
+                continue
+            selected[mail.id] = f"Subject: {mail.subject}\nOriginal contact: {', '.join(contacts)}"
+            if len(selected) == SAMPLE_SIZE:
+                break
+        body = (
+            f"This check read {len(selected)} original sent messages from the current month. "
+            "The following addresses are shown for review. Test delivery goes to your notification inbox."
+        )
+        if selected:
+            body += "\n\n" + "\n\n".join(selected.values())
+            body += "\n\nSample follow-up draft:\n\n" + FOLLOWUP_BODY
+        if self.notify(f"sample:{run_id}", "Small mailbox sample", body):
+            logger.info("Sent one test report with %d sample messages.", len(selected))
+        else:
+            logger.info("Sample send skipped because it was already attempted or the daily cap was reached.")
+        return len(selected)
+
     def process_replies(self, apps: dict[str, Application]):
         for index, (key, mail, matches) in enumerate(self.pending_replies(apps)):
             if index >= MAX_REPLY_NOTICES or _emails_used(self.tracker, self.now()) >= DAILY_EMAIL_LIMIT:
@@ -371,9 +406,7 @@ class Worker:
             key = f"followup:{_hash(app.id)}:{number}"
             body = (
                 f"Original subject: {app.role}\nOriginal contact: {app.contact}\n\n"
-                "Hello,\n\n"
-                "I'm following up on my application. Could you let me know if there is an update?"
-                "\n\nThank you for your time."
+                + FOLLOWUP_BODY
             )
             sent = self.notify(
                 key, f"Follow-up {number} preview", body,
@@ -528,6 +561,7 @@ def main(argv=None) -> int:
         help="Read Gmail headers and print counts without using Sheets, models or SMTP.",
     )
     mode.add_argument("--smtp-test", action="store_true", help="Send one test email using the daily quota.")
+    mode.add_argument("--sample", action="store_true", help="Read up to three sample messages and send one test report.")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     logger.setLevel(logging.INFO)
@@ -572,6 +606,9 @@ def main(argv=None) -> int:
                     logger.info("Gmail %s: %d messages on or after the test start date.", folder, count)
                 return 0
             tracker = Tracker(settings.credentials, settings.sheet_id, settings.tab)
+            if args.sample:
+                Worker(settings, mailbox, tracker).send_sample(required_env("GITHUB_RUN_ID"))
+                return 0
             controls = Controls(tracker.book, settings.tab)
             Worker(settings, mailbox, tracker, controls).run()
     except (OSError, imaplib.IMAP4.error, gspread.exceptions.GSpreadException, ValueError, RuntimeError) as exc:

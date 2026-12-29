@@ -63,6 +63,7 @@ Open **Settings → Secrets and variables → Actions** in that repository. Add 
 | Variables | `MAIL_TIMEZONE` | Optional IANA timezone for the monthly report, follow-up times, and daily email limit. Default is UTC |
 | Variables | `MAIL_TRACKER_TAB` | Optional tab name. Default is `Mail Agent Test` |
 | Variables | `MAIL_AGENT_WEB_URL` | HTTPS URL of the Render dashboard, included in notifications |
+| Variables | `MAIL_AGENT_SCHEDULE_ENABLED` | Set to `true` when ready for scheduled scans. Leave unset or use `false` during sample testing. |
 | Secrets | `RENDER_DEPLOY_HOOK_URL` | Render dashboard deploy hook, used after CI passes |
 
 Enable 2-Step Verification on the sending account and create an app password for the SMTP test. [Google app password setup](https://support.google.com/mail/answer/185833)
@@ -71,7 +72,7 @@ Open **Actions → Mail-Agent → Run workflow** and choose `smtp-test` to send 
 
 For the worker, enable the Google Sheets API for the service account project and share the spreadsheet with the service account email as an Editor. The app and worker use the same test tracker, Events, Drafts, Approvals, and Backlog tabs. Give edit access only to trusted owners and the service account. Keep the same tracker tab across runs so Mail-Agent retains send and quota history. [Google Sheets service account setup](https://docs.gspread.org/en/latest/oauth2.html#for-bots-using-service-account)
 
-Choose `worker` from the manual workflow menu to run the first check. GitHub then schedules it at minutes 07 and 37 of each hour after the workflow lands on the default branch. Scheduled runs can be delayed. [Scheduled workflow behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+Choose `sample` from the manual workflow menu to check up to three recent sent messages. This sends one preview report to the notification address without importing applications or sending to the original recipients. Choose `worker` for a full test-mode scan when the tracker is private and the sample looks right. With `MAIL_AGENT_SCHEDULE_ENABLED=true`, GitHub schedules worker runs at minutes 07 and 37 of each hour. Scheduled runs can be delayed. [Scheduled workflow behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
 All worker emails go to `NOTIFICATION_EMAIL`. Follow-ups are standalone previews with the original contact in the body. The due-date calculation uses Monday through Friday. A digest goes out on weekdays with due items after 08:00 local time. Previews start after 10:00 and at least one hour after the digest. Set a tracker row's **Status** to `hold`, `called`, or `not a job` to stop its previews.
 

@@ -14,6 +14,7 @@ on:
           - gemini
           - openai-fallback
           - smtp-test
+          - sample
           - worker
 
 permissions:
@@ -21,7 +22,7 @@ permissions:
 
 jobs:
   check:
-    if: github.event_name == 'workflow_dispatch' && inputs.check != 'worker' && inputs.check != 'smtp-test'
+    if: github.event_name == 'workflow_dispatch' && (inputs.check == 'tests' || inputs.check == 'gemini' || inputs.check == 'openai-fallback')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -47,7 +48,10 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: python model_check.py --force-fallback
   worker:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.check == 'worker' || inputs.check == 'smtp-test'))
+    if: >-
+      (github.event_name == 'schedule' && vars.MAIL_AGENT_SCHEDULE_ENABLED == 'true') ||
+      (github.event_name == 'workflow_dispatch' &&
+      (inputs.check == 'worker' || inputs.check == 'smtp-test' || inputs.check == 'sample'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -80,6 +84,8 @@ jobs:
         run: |
           if [ "$CHECK" = "smtp-test" ]; then
             python mail_worker.py --smtp-test
+          elif [ "$CHECK" = "sample" ]; then
+            python mail_worker.py --sample
           else
             python mail_worker.py
           fi

@@ -40,7 +40,7 @@ def _tab(book, name: str, headers: tuple[str, ...]):
     except gspread.WorksheetNotFound:
         tab = book.add_worksheet(title=name, rows=1000, cols=len(headers))
     first_row = tab.row_values(1)
-    if not first_row and not tab.get_all_values():
+    if not any(first_row) and not any(any(row) for row in tab.get_all_values()):
         tab.update(range_name="A1", values=[list(headers)], raw=True)
     elif tuple(first_row) != headers:
         raise RuntimeError("A Mail-Agent tab has incompatible headers. Choose a new test tab.")
