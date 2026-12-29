@@ -19,7 +19,7 @@ services:
       - key: GOOGLE_SERVICE_ACCOUNT_JSON
         sync: false
       - key: MAIL_TRACKER_TAB
-        value: Mail Agent Test
+        value: Mail Agent
       - key: NOTIFICATION_EMAIL
         sync: false
       - key: GEMINI_API_KEY
