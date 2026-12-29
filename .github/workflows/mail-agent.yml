@@ -15,6 +15,8 @@ on:
           - openai-fallback
           - smtp-test
           - sample
+          - prepare-approval-test
+          - approvals
           - worker
 
 permissions:
@@ -51,7 +53,8 @@ jobs:
     if: >-
       (github.event_name == 'schedule' && vars.MAIL_AGENT_SCHEDULE_ENABLED == 'true') ||
       (github.event_name == 'workflow_dispatch' &&
-      (inputs.check == 'worker' || inputs.check == 'smtp-test' || inputs.check == 'sample'))
+      (inputs.check == 'worker' || inputs.check == 'smtp-test' || inputs.check == 'sample' ||
+      inputs.check == 'approvals' || inputs.check == 'prepare-approval-test'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -86,6 +89,10 @@ jobs:
             python mail_worker.py --smtp-test
           elif [ "$CHECK" = "sample" ]; then
             python mail_worker.py --sample
+          elif [ "$CHECK" = "prepare-approval-test" ]; then
+            python mail_worker.py --prepare-approval-test
+          elif [ "$CHECK" = "approvals" ]; then
+            python mail_worker.py --approvals
           else
             python mail_worker.py
           fi

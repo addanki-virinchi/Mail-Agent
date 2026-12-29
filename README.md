@@ -90,7 +90,9 @@ The hard limit is **400 Mail-Agent emails per calendar day**, including reports,
 
 Sign in with your dashboard password. Select an application, type an instruction, and click **Preview action**. For example, “called Acme” selects a matching application and proposes marking it called. On a selected application, “don’t follow up” proposes a hold. Open a reply draft to edit it yourself or ask “make it shorter.” Use **Approve** on the review screen to queue the exact action. **Approval activity** shows what the worker did.
 
-The Flask app writes approvals to Sheets and requests a worker run through the GitHub Actions API. The scheduled job also picks up queued approvals if the request fails. The worker checks for a newer reply or a stop before sending an approved reply. Test sends use the single `NOTIFICATION_EMAIL` from GitHub Actions.
+The Flask app writes approvals to Sheets and requests an approvals-only run through the GitHub Actions API. That run processes queued dashboard commands and checks for newer replies before sending. It skips application import, backlog reports, and scheduled follow-ups. Test sends use the single `NOTIFICATION_EMAIL` from GitHub Actions.
+
+For a test that uses no real application, run `prepare-approval-test` from the **Mail-Agent** workflow. It creates a synthetic draft in the tracker without sending anything. In the dashboard, open **Mail-Agent reply approval test**, review the draft, then approve it. GitHub Actions sends the approved text to your notification inbox.
 
 ### Run Flask locally
 

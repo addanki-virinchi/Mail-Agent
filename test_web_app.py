@@ -129,7 +129,7 @@ class WebAppTests(unittest.TestCase):
         ) as post:
             self.assertTrue(_dispatch_worker())
         self.assertTrue(post.call_args.args[0].endswith("/actions/workflows/mail-agent.yml/dispatches"))
-        self.assertEqual(post.call_args.kwargs["json"], {"ref": "main", "inputs": {"check": "worker"}})
+        self.assertEqual(post.call_args.kwargs["json"], {"ref": "main", "inputs": {"check": "approvals"}})
 
 
 if __name__ == "__main__":

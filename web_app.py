@@ -64,7 +64,7 @@ def _dispatch_worker() -> bool:
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {token}",
             },
-            json={"ref": ref, "inputs": {"check": "worker"}},
+            json={"ref": ref, "inputs": {"check": "approvals"}},
             timeout=10,
         )
         return result.is_success

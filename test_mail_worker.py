@@ -11,7 +11,10 @@ from gmail_mailbox import Gmail, Mail, send_test_email
 from mail_backlog import DAILY_EMAIL_LIMIT, month_backlog
 from mail_controls import Command, Draft
 from mail_tracker import EVENT_HEADERS, TRACKER_HEADERS, Application, Event, Tracker
-from mail_worker import Settings, Worker, _hash, _reply_matches, business_days_after, main
+from mail_worker import (
+    DEMO_APPLICATION_ID, Settings, Worker, _hash, _reply_matches, business_days_after,
+    followup_body, main, prepare_approval_test,
+)
 
 UTC = ZoneInfo("UTC")
 NOW = datetime(2026, 12, 29, 10, 7, tzinfo=UTC)
@@ -144,6 +147,36 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("user2@example.net", send.call_args.args[-1])
         self.assertNotIn("user3@example.net", send.call_args.args[-1])
         self.tracker.add.assert_not_called()
+
+    def test_followups_use_application_details_and_different_questions(self):
+        first = followup_body("Application for Software Engineer", APPLIED.date(), 1)
+        second = followup_body("Application for Software Engineer", APPLIED.date(), 2)
+        self.assertIn("December 25 application for the Software Engineer role", first)
+        self.assertIn("still reviewing applications", first)
+        self.assertIn("when applicants might hear about next steps", second)
+        self.assertTrue(all(len(draft.split()) < 80 for draft in (first, second)))
+        self.assertNotIn("(no subject)", followup_body("(no subject)", APPLIED.date(), 1))
+
+    def test_approval_demo_is_synthetic_and_does_not_send(self):
+        controls = Mock()
+        controls.drafts.return_value = {}
+        with patch("mail_worker.send_test_email") as send:
+            prepare_approval_test(self.tracker, controls, NOW)
+        row = self.tracker.add.call_args.args[0][0]
+        self.assertEqual(row[2:4], ["recruiter@example.invalid", DEMO_APPLICATION_ID])
+        self.assertEqual(controls.save_draft.call_args.args[0].application_id, DEMO_APPLICATION_ID)
+        send.assert_not_called()
+
+    def test_approval_run_avoids_import_and_followups(self):
+        self.worker.controls = Mock()
+        self.worker.controls.commands.return_value = []
+        with patch.object(self.worker, "import_applications") as ingest, patch(
+            "mail_worker.send_test_email"
+        ) as send:
+            self.worker.run_approvals()
+        ingest.assert_not_called()
+        send.assert_not_called()
+        self.gmail.scan.assert_not_called()
 
     def test_event_reservation_is_loaded_from_sheet_on_next_run(self):
         with patch("mail_tracker.gspread.service_account_from_dict") as service:

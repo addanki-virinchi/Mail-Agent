@@ -5,6 +5,7 @@ import imaplib
 import json
 import logging
 import os
+import re
 import ssl
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
@@ -31,12 +32,53 @@ COMMON_MAIL_DOMAINS = {"gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "
 MAX_REPLY_NOTICES = 10
 MAX_FOLLOWUPS_PER_RUN = 10
 SAMPLE_SIZE = 3
-FOLLOWUP_BODY = (
-    "Hello,\n\n"
-    "I'm following up on my application. Could you let me know if there is an update?"
-    "\n\nThank you for your time."
+DEMO_APPLICATION_ID = "<mail-agent-approval-test@example.invalid>"
+ROLE_SUBJECT = re.compile(
+    r"^(?:(?:job\s+)?application\s+for\s+(?:the\s+)?|(?:job\s+)?application\s*[:–-]\s*)",
+    re.IGNORECASE,
 )
 ROOT = Path(__file__).resolve().parent
+
+
+def followup_body(subject: str, applied: date, number: int) -> str:
+    day = f"{applied:%B} {applied.day}"
+    clean_subject = " ".join(subject.split())
+    role_match = ROLE_SUBJECT.match(clean_subject)
+    role = clean_subject[role_match.end():] if role_match else ""
+    role = re.sub(r"\s+(?:role|position)[.!]?$", "", role, flags=re.IGNORECASE)
+    if role and len(role) <= 120 and len(role.split()) <= 12:
+        reference = f"my {day} application for the {role} role"
+    elif clean_subject and clean_subject != "(no subject)" and len(clean_subject) <= 120 and len(clean_subject.split()) <= 12:
+        reference = f'my {day} application, sent under the subject “{clean_subject}”'
+    else:
+        reference = f"the application I sent on {day}"
+    if number == 1:
+        message = (
+            f"I wanted to check in on {reference}. I’m still interested in the opportunity "
+            "and would be glad to answer any questions about my application. "
+            "Is the team still reviewing applications?"
+        )
+    else:
+        message = (
+            f"I’m reaching out once more about {reference}. I remain interested in the opportunity. "
+            "If hiring is still underway, could you share when applicants might hear about next steps?"
+        )
+    return f"Hello,\n\n{message}\n\nThank you for your time."
+
+
+def prepare_approval_test(tracker: Tracker, controls: Controls, now: datetime):
+    if DEMO_APPLICATION_ID not in tracker.applications():
+        tracker.add([[
+            "Sample company", "Mail-Agent reply approval test", "recruiter@example.invalid",
+            DEMO_APPLICATION_ID, now.isoformat(), "replied", "0", "", "Synthetic test data",
+        ]])
+    if DEMO_APPLICATION_ID not in controls.drafts():
+        controls.save_draft(Draft(
+            DEMO_APPLICATION_ID, "synthetic-approval-test",
+            "Sample recruiter asks whether you’d like to learn more about the role.",
+            "Hello,\n\nThanks for getting in touch. I’d be interested in hearing more about the role "
+            "and what your team is looking for. Could you share the next step in the process?\n\nThank you.",
+        ))
 
 
 @dataclass(frozen=True)
@@ -296,7 +338,11 @@ class Worker:
                 or message_ids(mail.headers, "In-Reply-To", "References")
             ):
                 continue
-            selected[mail.id] = f"Subject: {mail.subject}\nOriginal contact: {', '.join(contacts)}"
+            applied = mail.received.astimezone(self.settings.timezone).date()
+            selected[mail.id] = (
+                f"Subject: {mail.subject}\nOriginal contact: {', '.join(contacts)}\n\n"
+                + followup_body(mail.subject, applied, 1)
+            )
             if len(selected) == SAMPLE_SIZE:
                 break
         body = (
@@ -304,8 +350,7 @@ class Worker:
             "The following addresses are shown for review. Test delivery goes to your notification inbox."
         )
         if selected:
-            body += "\n\n" + "\n\n".join(selected.values())
-            body += "\n\nSample follow-up draft:\n\n" + FOLLOWUP_BODY
+            body += "\n\n" + "\n\n---\n\n".join(selected.values())
         if self.notify(f"sample:{run_id}", "Small mailbox sample", body):
             logger.info("Sent one test report with %d sample messages.", len(selected))
         else:
@@ -406,7 +451,7 @@ class Worker:
             key = f"followup:{_hash(app.id)}:{number}"
             body = (
                 f"Original subject: {app.role}\nOriginal contact: {app.contact}\n\n"
-                + FOLLOWUP_BODY
+                + followup_body(app.role, app.sent.astimezone(self.settings.timezone).date(), number)
             )
             sent = self.notify(
                 key, f"Follow-up {number} preview", body,
@@ -499,6 +544,7 @@ class Worker:
             )
             if sent:
                 self.controls.finish(command, "done", "Approved reply sent to the test inbox.")
+                logger.info("Delivered one approved reply to the notification inbox.")
             else:
                 if _emails_used(self.tracker, self.now()) < DAILY_EMAIL_LIMIT:
                     self.controls.finish(command, "skipped", "The draft changed, a new reply arrived, or the application stopped.")
@@ -527,7 +573,7 @@ class Worker:
             self.notify(key, "Month-to-date follow-up backlog", body)
         return report
 
-    def run(self):
+    def configure_scan_window(self):
         today = self.now().date()
         oldest = min(
             (app.sent.astimezone(self.settings.timezone).date() for app in self.tracker.applications().values()),
@@ -535,6 +581,14 @@ class Worker:
         )
         self.start_date = min(today.replace(day=1), self.settings.start_date or today, oldest)
         self.since = self.start_date - timedelta(days=1)
+
+    def run_approvals(self):
+        self.configure_scan_window()
+        self.apply_stops()
+        self.deliver_approvals()
+
+    def run(self):
+        self.configure_scan_window()
         self.import_applications()
         if self.controls:
             self.apply_stops()
@@ -562,6 +616,8 @@ def main(argv=None) -> int:
     )
     mode.add_argument("--smtp-test", action="store_true", help="Send one test email using the daily quota.")
     mode.add_argument("--sample", action="store_true", help="Read up to three sample messages and send one test report.")
+    mode.add_argument("--prepare-approval-test", action="store_true", help="Add a synthetic reply draft for dashboard testing.")
+    mode.add_argument("--approvals", action="store_true", help="Process approved dashboard commands only.")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     logger.setLevel(logging.INFO)
@@ -577,6 +633,11 @@ def main(argv=None) -> int:
         logger.error("%s", exc)
         return 1
     try:
+        if args.prepare_approval_test:
+            tracker = Tracker(settings.credentials, settings.sheet_id, settings.tab)
+            prepare_approval_test(tracker, Controls(tracker.book, settings.tab), datetime.now(settings.timezone))
+            logger.info("The synthetic approval-test draft is ready.")
+            return 0
         if args.smtp_test:
             tracker = Tracker(settings.credentials, settings.sheet_id, settings.tab)
             key = f"smtp-test:{required_env('GITHUB_RUN_ID')}"
@@ -610,7 +671,11 @@ def main(argv=None) -> int:
                 Worker(settings, mailbox, tracker).send_sample(required_env("GITHUB_RUN_ID"))
                 return 0
             controls = Controls(tracker.book, settings.tab)
-            Worker(settings, mailbox, tracker, controls).run()
+            worker = Worker(settings, mailbox, tracker, controls)
+            if args.approvals:
+                worker.run_approvals()
+            else:
+                worker.run()
     except (OSError, imaplib.IMAP4.error, gspread.exceptions.GSpreadException, ValueError, RuntimeError) as exc:
         logger.error("Mail worker failed (%s). Check Gmail access and the test tracker settings.", type(exc).__name__)
         return 1
