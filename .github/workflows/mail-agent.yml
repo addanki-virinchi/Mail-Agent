@@ -72,13 +72,13 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GMAIL_ADDRESS: ${{ vars.GMAIL_ADDRESS }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
-          NOTIFICATION_EMAIL: ${{ vars.NOTIFICATION_EMAIL }}
+          NOTIFICATION_EMAIL: ${{ secrets.NOTIFICATION_EMAIL }}
           MAIL_START_DATE: ${{ vars.MAIL_START_DATE }}
           MAIL_TIMEZONE: ${{ vars.MAIL_TIMEZONE }}
           MAIL_TRACKER_TAB: ${{ vars.MAIL_TRACKER_TAB }}
-          TRACKER_SHEET_ID: ${{ vars.TRACKER_SHEET_ID }}
+          TRACKER_SHEET_ID: ${{ secrets.TRACKER_SHEET_ID }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           MAIL_AGENT_WEB_URL: ${{ vars.MAIL_AGENT_WEB_URL }}
         run: |

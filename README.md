@@ -55,10 +55,10 @@ Open **Settings → Secrets and variables → Actions** in that repository. Add 
 | Secrets | `OPENAI_API_KEY` | OpenAI API key |
 | Secrets | `GMAIL_APP_PASSWORD` | App password for the sending Gmail account |
 | Variables | `GEMINI_MODEL` | Optional model override |
-| Variables | `GMAIL_ADDRESS` | Sending Gmail address, as shown in `.env.example` |
-| Variables | `NOTIFICATION_EMAIL` | Test recipient, as shown in `.env.example` |
+| Secrets | `GMAIL_ADDRESS` | Sending Gmail address, as shown in `.env.example` |
+| Secrets | `NOTIFICATION_EMAIL` | Test recipient, as shown in `.env.example` |
 | Secrets | `GOOGLE_SERVICE_ACCOUNT_JSON` | Full JSON key for the service account |
-| Variables | `TRACKER_SHEET_ID` | Spreadsheet ID from its URL |
+| Secrets | `TRACKER_SHEET_ID` | Spreadsheet ID from its URL |
 | Variables | `MAIL_START_DATE` | Optional earlier date for importing historical mail |
 | Variables | `MAIL_TIMEZONE` | Optional IANA timezone for the monthly report, follow-up times, and daily email limit. Default is UTC |
 | Variables | `MAIL_TRACKER_TAB` | Optional tab name. Default is `Mail Agent Test` |
