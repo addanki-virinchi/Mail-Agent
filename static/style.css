@@ -89,6 +89,8 @@ button.text-button:hover { background: transparent; color: #183325; }
 :focus-visible { outline: 3px solid #46795a; outline-offset: 3px; }
 .notice { border-left: 4px solid #578160; background: #edf3e9; border-radius: 4px; padding: .7rem .85rem; overflow-wrap: anywhere; }
 .summary, .message-preview { padding: .8rem; background: #f4f5ed; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.draft-group { border: 0; border-top: 1px solid var(--line); margin: 0; padding: 1rem 0 0; }
+.recipient { font-weight: 400; margin-bottom: .5rem; overflow-wrap: anywhere; }
 .actions { display: flex; flex-wrap: wrap; gap: .85rem; align-items: center; margin-top: 1rem; }
 .activity-list li { display: grid; gap: .35rem; grid-template-columns: 1fr auto; align-items: start; padding: .75rem 0; border-bottom: 1px solid var(--line); }
 .activity-list p { grid-column: 1 / -1; margin: 0; font-size: .85rem; color: var(--muted); }

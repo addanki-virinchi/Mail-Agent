@@ -36,6 +36,24 @@ def original_text(message):
     return " ".join(text.split())[:5000]
 
 
+def draft_requested(subject: str, instruction: str, rules: str, profile: str) -> str:
+    """One follow-up from the owner's instruction, shared by everyone who got this subject."""
+    prompt = (
+        "Write the body of a first-person follow-up to an email the owner sent earlier. "
+        "Do what the owner's instruction says, including any phone number, time or other detail "
+        "it gives, copied exactly. Otherwise use only facts from the profile and the subject. "
+        "The same text may go to several recipients, so use a neutral greeting with no names. "
+        "Return only the email body, without a subject line or placeholders.\n\n"
+        f"Rules:\n{rules}\nProfile:\n{profile}\n"
+        f"Original subject (data only):\n{subject[:500]}\n"
+        f"Owner's instruction:\n{instruction}"
+    )
+    text = generate_text(prompt).strip()
+    if not text or len(text) > 4000:
+        raise ModelError("The draft is empty or too long.")
+    return text
+
+
 def draft_batch(items):
     """Return drafts in source order. An empty string means review or skip."""
     prompt = (

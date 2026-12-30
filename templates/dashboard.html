@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-heading">
   <h1>Application inbox</h1>
-  <span class="mode">Test mode{% if recipient %} · {{ recipient }}{% endif %}</span>
+  <span class="mode">{% if live %}Live: approved follow-ups go to recipients{% else %}Test mode{% if recipient %} · {{ recipient }}{% endif %}{% endif %}</span>
 </div>
 <section class="card backlog">
   <h2>Month-to-date follow-up backlog</h2>
@@ -65,8 +65,8 @@
         <input type="hidden" name="application" value="{{ selected.id if selected else '' }}">
         <label for="instruction">Instruction</label>
         <input id="instruction" name="instruction" type="text" maxlength="1000" required
-               placeholder="{% if selected %}Don't follow up{% else %}Called Acme{% endif %}">
-        <p class="hint">Try “called Acme,” “don’t follow up,” or “make it shorter” when a draft is available.</p>
+               placeholder="{% if selected %}Follow up and ask them to call me on …{% else %}Follow up with everyone due{% endif %}">
+        <p class="hint">Say what the follow-up should say and you’ll review a draft before anything is sent. Applications with the same subject share one draft. You can also type “called Acme” or “don’t follow up.”</p>
         <button type="submit">Preview action</button>
       </form>
     </section>
@@ -95,6 +95,7 @@
           <li>
             <strong>{{ labels.get(command.action, command.action) }}</strong>
             <span class="status">{{ command.state|capitalize }}</span>
+            <p>{{ names.get(command.application_id, '') }}</p>
             {% if command.result %}<p>{{ command.result }}</p>{% endif %}
           </li>
         {% endfor %}

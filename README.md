@@ -94,6 +94,14 @@ The Flask app writes approvals to Sheets and requests an approvals-only run thro
 
 For a test that uses no real application, run `prepare-approval-test` from the **Mail-Agent** workflow. It creates a synthetic draft in the tracker without sending anything. In the dashboard, open **Mail-Agent reply approval test**, review the draft, then approve it. GitHub Actions sends the approved text to your notification inbox.
 
+### Follow-ups from an instruction
+
+Select a waiting application and type what the follow-up should say, such as "follow up and ask them to call me on <number>". Mail-Agent drafts one email for every waiting application with the same subject. With no application selected, "follow up with everyone due" drafts one email per subject, up to 10 subjects. Edit the drafts, untick anyone to leave out, and approve. Each recipient gets a separate reply in the original thread. Each application is limited to two follow-ups.
+
+Test mode is the default and sends approved follow-ups to `NOTIFICATION_EMAIL`. To send to the real recipients, set `MAIL_SEND_MODE` to `live` in both places: the GitHub Actions variables and the Render (or local `.env`) settings. Live mode stops the automatic follow-up previews. If previews already ran on your tracker, they count toward the two-follow-up limit, so switch to a new `MAIL_TRACKER_TAB` when going live. Approved replies to people who wrote back still go to the test inbox.
+
+Approvals are sent by the GitHub Actions worker. Set `GITHUB_ACTIONS_TOKEN` so the dashboard can start it, or run the workflow with `approvals`.
+
 ### Run Flask locally
 
 After updating the virtual environment from `requirements.txt`, start the app and open `http://localhost:5000`.

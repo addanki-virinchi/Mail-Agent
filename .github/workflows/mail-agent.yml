@@ -86,6 +86,7 @@ jobs:
           TRACKER_SHEET_ID: ${{ secrets.TRACKER_SHEET_ID }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           MAIL_AGENT_WEB_URL: ${{ vars.MAIL_AGENT_WEB_URL }}
+          MAIL_SEND_MODE: ${{ vars.MAIL_SEND_MODE }}
         run: |
           if [ "$CHECK" = "scan" ] || { [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$FULL_WORKER_ENABLED" != "true" ]; }; then
             python mail_worker.py --scan

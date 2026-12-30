@@ -4,7 +4,7 @@ import hmac
 import os
 import re
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 
@@ -17,7 +17,10 @@ from flask import (
 from google.auth.exceptions import GoogleAuthError
 from itsdangerous import BadData, URLSafeTimedSerializer
 
-from mail_controls import Command, Controls, REPLY_STATUSES, STOP_ACTIONS
+from contextual_drafts import draft_requested
+from gmail_mailbox import reply_subject
+from mail_backlog import business_days_after, contact_addresses, subject_key
+from mail_controls import Command, Controls, FOLLOWUP_ACTION, REPLY_STATUSES, STOP_ACTIONS
 from mail_tracker import open_book
 from model_client import ModelError, generate_text
 
@@ -33,7 +36,9 @@ ACTION_LABELS = {
     "called": "Mark as called",
     "not a job": "Mark as not a job",
     "send reply": "Send approved reply to test inbox",
+    FOLLOWUP_ACTION: "Send follow-up",
 }
+MAX_DRAFT_GROUPS = 10
 
 
 class SetupError(RuntimeError):
@@ -132,6 +137,70 @@ def _resolve_target(applications, selected_id: str, target: str):
     return selected
 
 
+def _live() -> bool:
+    return os.environ.get("MAIL_SEND_MODE", "").strip().casefold() == "live"
+
+
+def _waiting(app) -> bool:
+    return app.status.strip().casefold() == "waiting" and bool(contact_addresses(app))
+
+
+def _followups_sent(app) -> int:
+    return int(app.followups) if app.followups.isdigit() else 0
+
+
+def _is_due(app, today) -> bool:
+    try:
+        due = datetime.fromisoformat(app.next_date).date() if app.next_date else None
+    except ValueError:
+        due = None
+    return (due or business_days_after(app.sent.date(), 2)) <= today
+
+
+def _followup_groups(applications, selected) -> list[list]:
+    """Applications sharing a subject get one draft. Each recipient list gets it once."""
+    today = datetime.now(timezone.utc).date()
+    groups = {}
+    for app in sorted(applications.values(), key=lambda item: item.sent, reverse=True):
+        if not _waiting(app) or _followups_sent(app) >= 2:
+            continue
+        if selected is None and not _is_due(app, today):
+            continue
+        key = subject_key(app.role)
+        if selected is not None and key != subject_key(selected.role):
+            continue
+        groups.setdefault(key, {}).setdefault(frozenset(contact_addresses(app)), app)
+    return [list(members.values()) for members in groups.values()]
+
+
+def _draft_followups(applications, selected, instruction: str) -> list[dict]:
+    groups = _followup_groups(applications, selected)
+    if not groups:
+        raise ValueError(
+            "This application has already had two follow-ups." if selected
+            else "No waiting applications are due. Select one to follow up early."
+        )
+    rules = (ROOT / "instructions.md").read_text(encoding="utf-8")
+    profile = (ROOT / "profile.md").read_text(encoding="utf-8")
+    return [
+        {
+            "subject": reply_subject(members[0].role),
+            "apps": members,
+            "text": draft_requested(members[0].role, instruction, rules, profile),
+        }
+        for members in groups[:MAX_DRAFT_GROUPS]
+    ]
+
+
+def _wants_followups(applications, selected_id: str, instruction: str) -> bool:
+    if STOP_PATTERN.fullmatch(instruction):
+        return False
+    selected = applications.get(selected_id)
+    if selected is None:
+        return bool(re.search(r"follow[- ]?(?:ing )?up", instruction, re.IGNORECASE))
+    return _waiting(selected)
+
+
 def _plan(controls, selected_id: str, instruction: str, edited_text: str | None):
     applications = controls.applications()
     stop_match = STOP_PATTERN.fullmatch(instruction)
@@ -176,7 +245,7 @@ def create_app(test_config=None) -> Flask:
     ).rstrip("/")
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32),
-        MAX_CONTENT_LENGTH=32_768,
+        MAX_CONTENT_LENGTH=262_144,
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
         SESSION_COOKIE_SECURE=base_url.startswith("https://"),
         SESSION_COOKIE_HTTPONLY=True,
@@ -187,6 +256,16 @@ def create_app(test_config=None) -> Flask:
     if test_config:
         app.config.update(test_config)
     signer = URLSafeTimedSerializer(app.secret_key, salt="mail-agent-approval")
+    followup_signer = URLSafeTimedSerializer(app.secret_key, salt="mail-agent-followup")
+
+    def queued(message: str):
+        if _dispatch_worker():
+            flash(f"{message} The GitHub Actions worker was requested.")
+        else:
+            flash(
+                f"{message} Nothing has been sent yet: the worker could not be started from here. "
+                "Run the Mail-Agent workflow with check = approvals, or set GITHUB_ACTIONS_TOKEN."
+            )
 
     @app.after_request
     def security_headers(response):
@@ -233,6 +312,7 @@ def create_app(test_config=None) -> Flask:
         store = _controls()
         applications = sorted(store.applications().values(), key=lambda item: item.sent, reverse=True)
         selected = next((item for item in applications if item.id == request.args.get("application")), None)
+        names = {item.id: f"{item.role} · {item.contact}" for item in applications}
         commands = [
             command for command in reversed(store.commands())
             if selected is None or command.application_id == selected.id
@@ -242,7 +322,7 @@ def create_app(test_config=None) -> Flask:
             "dashboard.html", applications=applications, selected=selected, draft=draft,
             commands=commands, labels=ACTION_LABELS, csrf=_csrf(),
             owner=OWNER, recipient=os.environ.get("NOTIFICATION_EMAIL", ""),
-            backlog=store.backlog(),
+            backlog=store.backlog(), live=_live(), names=names,
         )
 
     @app.post("/preview")
@@ -256,7 +336,19 @@ def create_app(test_config=None) -> Flask:
             flash("Enter an instruction of up to 1,000 characters.")
             return redirect(url_for("dashboard", application=selected))
         try:
-            application, action, revision, text = _plan(_controls(), selected, instruction, edited)
+            store = _controls()
+            applications = store.applications()
+            if edited is None and _wants_followups(applications, selected, instruction):
+                groups = _draft_followups(applications, applications.get(selected), instruction)
+                token = followup_signer.dumps({
+                    "id": secrets.token_urlsafe(18), "live": _live(),
+                    "groups": [[[item.id, _followups_sent(item) + 1] for item in group["apps"]] for group in groups],
+                })
+                return render_template(
+                    "followups.html", groups=groups, token=token, csrf=_csrf(), live=_live(),
+                    selected=selected, recipient=os.environ.get("NOTIFICATION_EMAIL", ""),
+                )
+            application, action, revision, text = _plan(store, selected, instruction, edited)
         except (ValueError, ModelError) as exc:
             flash(str(exc))
             return redirect(url_for("dashboard", application=selected))
@@ -291,11 +383,44 @@ def create_app(test_config=None) -> Flask:
                     or store.has_stop(command.application_id)):
                 abort(409, "The draft changed or its application stopped. Refresh the dashboard.")
         store.enqueue(command)
-        if _dispatch_worker():
-            flash("Approved. The GitHub Actions worker was requested.")
-        else:
-            flash("Approval saved. The next scheduled worker run can pick it up.")
+        queued("Approval saved.")
         return redirect(url_for("dashboard", application=command.application_id))
+
+    @app.post("/approve-followups")
+    @_login_required
+    def approve_followups():
+        _require_csrf()
+        try:
+            data = followup_signer.loads(request.form.get("token", ""), max_age=1200)
+        except BadData:
+            abort(400, "This preview expired or changed. Create a fresh preview.")
+        if data["live"] != _live():
+            abort(409, "The send mode changed. Create a fresh preview.")
+        store = _controls()
+        applications = store.applications()
+        chosen = set(request.form.getlist("send"))
+        mode = "live" if data["live"] else "test"
+        commands = []
+        for index, members in enumerate(data["groups"]):
+            text = request.form.get(f"text-{index}", "").replace("\r\n", "\n").strip()
+            for position, (application_id, number) in enumerate(members):
+                if f"{index}:{position}" not in chosen:
+                    continue
+                current = applications.get(application_id)
+                if current is None or not _waiting(current) or store.has_stop(application_id):
+                    abort(409, "An application changed or stopped. Refresh the dashboard.")
+                if not text or len(text) > 4000:
+                    abort(400, "Enter a draft between 1 and 4,000 characters.")
+                commands.append(Command(
+                    id=f"{data['id']}-{index}-{position}", action=FOLLOWUP_ACTION,
+                    application_id=application_id, revision=f"{mode}:{number}", text=text, owner=OWNER,
+                ))
+        if not commands:
+            flash("Nothing was selected, so nothing was approved.")
+            return redirect(url_for("dashboard"))
+        store.enqueue(*commands)
+        queued(f"Approved {len(commands)} follow-up(s).")
+        return redirect(url_for("dashboard"))
 
     @app.errorhandler(SetupError)
     def configuration_error(exc):

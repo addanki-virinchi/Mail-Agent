@@ -245,6 +245,37 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("Raw draft", send.call_args.args[-1])
         self.assertEqual([call.args[1] for call in controls.finish.call_args_list], ["done", "done"])
 
+    def queue_followup(self, revision, live):
+        controls = Mock()
+        controls.commands.return_value = [Command("a", "send followup", APP.id, revision, "Approved text", "owner")]
+        controls.has_stop.return_value = False
+        self.worker = Worker(replace(SETTINGS, live=live), self.gmail, self.tracker, controls)
+        self.worker.now = Mock(return_value=NOW)
+        with patch("gmail_mailbox.smtplib.SMTP_SSL") as smtp:
+            self.worker.run_approvals()
+        return controls, smtp.return_value.__enter__.return_value.send_message
+
+    def test_live_followup_replies_in_the_original_thread(self):
+        controls, send = self.queue_followup("live:1", True)
+        message, _, recipients = send.call_args.args
+        self.assertEqual(recipients, [APP.contact])
+        self.assertEqual(message["Subject"], "Re: Engineer")
+        self.assertEqual(message["In-Reply-To"], APP.id)
+        self.assertIsNone(message["X-Mail-Agent"])
+        self.assertEqual(message.get_content().strip(), "Approved text")
+        self.assertEqual(controls.finish.call_args.args[1], "done")
+        self.assertEqual(self.tracker.events[f"followup:{_hash(APP.id)}:1"].state, "sent")
+
+    def test_live_approval_is_not_sent_by_a_test_mode_worker(self):
+        controls, send = self.queue_followup("live:1", False)
+        send.assert_not_called()
+        self.assertEqual(controls.finish.call_args.args[1], "skipped")
+
+    def test_test_followup_goes_to_the_notification_inbox_only(self):
+        _, send = self.queue_followup("test:1", True)
+        self.assertEqual(send.call_args.args[2], [SETTINGS.recipient])
+        self.assertNotIn(f"followup:{_hash(APP.id)}:1", self.tracker.events)
+
     def test_import_counts_manual_followups_from_the_same_gmail_thread(self):
         initial = replace(email_at(APP.id, APPLIED, author=SETTINGS.sender, to=APP.contact), thread_id="42")
         followup = replace(email_at("<followup@id>", NOW, author=SETTINGS.sender, to=APP.contact), thread_id="42")

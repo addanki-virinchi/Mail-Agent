@@ -174,8 +174,29 @@ def send_test_email(sender: str, password: str, recipient: str, subject: str, bo
     message["Subject"] = subject
     message[AGENT_HEADER] = "test"
     message.set_content(body)
+    _deliver(sender, password, message, [recipient])
+
+
+def reply_subject(subject: str) -> str:
+    subject = " ".join(subject.split())
+    return subject if subject.casefold().startswith("re:") else f"Re: {subject}"
+
+
+def send_followup(sender: str, password: str, recipients: list[str], subject: str, parent_id: str, body: str):
+    """A real reply in the original thread. No agent header, so the next scan counts it as a follow-up."""
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = ", ".join(recipients)
+    message["Subject"] = reply_subject(subject)
+    message["In-Reply-To"] = parent_id
+    message["References"] = parent_id
+    message.set_content(body)
+    _deliver(sender, password, message, recipients)
+
+
+def _deliver(sender: str, password: str, message: EmailMessage, recipients: list[str]):
     with smtplib.SMTP_SSL(
         "smtp.gmail.com", 465, timeout=30, context=ssl.create_default_context()
     ) as smtp:
         smtp.login(sender, password)
-        smtp.send_message(message, sender, [recipient])
+        smtp.send_message(message, sender, recipients)

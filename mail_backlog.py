@@ -25,7 +25,7 @@ def business_days_after(day: date, count: int) -> date:
     return day
 
 
-def _subject(subject: str) -> str:
+def subject_key(subject: str) -> str:
     return " ".join(FOLLOWUP_SUBJECT.sub("", subject).casefold().split())
 
 
@@ -52,10 +52,10 @@ def manual_followup_root(
     if len(candidates) == 1:
         return candidates[0]
     if FOLLOWUP_SUBJECT.match(mail.subject):
-        subject = _subject(mail.subject)
+        subject = subject_key(mail.subject)
         matches = [
             app for app in earlier.values()
-            if _subject(app.role) == subject and recipients.intersection(contact_addresses(app))
+            if subject_key(app.role) == subject and recipients.intersection(contact_addresses(app))
         ]
         if len(matches) == 1:
             return matches[0]

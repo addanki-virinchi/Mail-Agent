@@ -7,6 +7,7 @@ from mail_tracker import TRACKER_HEADERS, _tab, read_applications
 
 STOP_ACTIONS = {"hold": "hold", "called": "called", "not a job": "not a job"}
 REPLY_STATUSES = {"replied", "interview"}
+FOLLOWUP_ACTION = "send followup"
 COMMAND_HEADERS = ("ID", "Action", "Application ID", "Revision", "Text", "Approved by", "State", "Result")
 DRAFT_HEADERS = ("Application ID", "Revision", "Summary", "Draft")
 
@@ -64,16 +65,17 @@ class Controls:
             if row and row[0]
         ]
 
-    def enqueue(self, command: Command):
-        if any(existing.id == command.id for existing in self.commands()):
-            return
-        self.queue.append_row(
+    def enqueue(self, *commands: Command):
+        existing = {command.id for command in self.commands()}
+        rows = [
             [
                 command.id, command.action, command.application_id, command.revision,
                 command.text, command.owner, command.state, command.result,
-            ],
-            value_input_option="RAW", insert_data_option="INSERT_ROWS",
-        )
+            ]
+            for command in commands if command.id not in existing
+        ]
+        if rows:
+            self.queue.append_rows(rows, value_input_option="RAW", insert_data_option="INSERT_ROWS")
 
     def finish(self, command: Command, state: str, result: str):
         self.queue.update(
