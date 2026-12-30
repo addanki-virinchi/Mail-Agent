@@ -549,14 +549,14 @@ class Worker:
                 if _emails_used(self.tracker, self.now()) < DAILY_EMAIL_LIMIT:
                     self.controls.finish(command, "skipped", "The draft changed, a new reply arrived, or the application stopped.")
 
-    def report_backlog(self):
+    def report_backlog(self, *, notify=True):
         apps = self.tracker.applications()
         unresolved = {app.id for _, _, matches in self.pending_replies(apps) for app in matches}
         now = self.now()
         report = month_backlog(apps, self.observed, unresolved, now, _emails_used(self.tracker, now))
         self.controls.save_backlog(report)
         key = f"backlog:{report.start.isoformat()}"
-        if key not in self.tracker.events:
+        if notify and key not in self.tracker.events:
             body = (
                 f"Sent mail reviewed from {report.start} through {report.today}.\n\n"
                 f"Unique contacts awaiting a first follow-up: {report.total}\n"
@@ -617,6 +617,7 @@ def main(argv=None) -> int:
     mode.add_argument("--smtp-test", action="store_true", help="Send one test email using the daily quota.")
     mode.add_argument("--sample", action="store_true", help="Read up to three sample messages and send one test report.")
     mode.add_argument("--prepare-approval-test", action="store_true", help="Add a synthetic reply draft for dashboard testing.")
+    mode.add_argument("--scan", action="store_true", help="Refresh the dashboard without sending email.")
     mode.add_argument("--approvals", action="store_true", help="Process approved dashboard commands only.")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
@@ -672,7 +673,12 @@ def main(argv=None) -> int:
                 return 0
             controls = Controls(tracker.book, settings.tab)
             worker = Worker(settings, mailbox, tracker, controls)
-            if args.approvals:
+            if args.scan:
+                worker.configure_scan_window()
+                worker.import_applications()
+                report = worker.report_backlog(notify=False)
+                logger.info("Dashboard refreshed: %d due and %d waiting.", len(report.due), len(report.waiting))
+            elif args.approvals:
                 worker.run_approvals()
             else:
                 worker.run()

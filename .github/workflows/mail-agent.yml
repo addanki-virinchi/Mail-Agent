@@ -16,6 +16,7 @@ on:
           - smtp-test
           - sample
           - prepare-approval-test
+          - scan
           - approvals
           - worker
 
@@ -51,10 +52,10 @@ jobs:
         run: python model_check.py --force-fallback
   worker:
     if: >-
-      (github.event_name == 'schedule' && vars.MAIL_AGENT_SCHEDULE_ENABLED == 'true') ||
+      github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' &&
       (inputs.check == 'worker' || inputs.check == 'smtp-test' || inputs.check == 'sample' ||
-      inputs.check == 'approvals' || inputs.check == 'prepare-approval-test'))
+      inputs.check == 'scan' || inputs.check == 'approvals' || inputs.check == 'prepare-approval-test'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -72,6 +73,7 @@ jobs:
       - name: Run mail worker in test mode
         env:
           CHECK: ${{ inputs.check }}
+          FULL_WORKER_ENABLED: ${{ vars.MAIL_AGENT_SCHEDULE_ENABLED }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -85,7 +87,9 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           MAIL_AGENT_WEB_URL: ${{ vars.MAIL_AGENT_WEB_URL }}
         run: |
-          if [ "$CHECK" = "smtp-test" ]; then
+          if [ "$CHECK" = "scan" ] || { [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$FULL_WORKER_ENABLED" != "true" ]; }; then
+            python mail_worker.py --scan
+          elif [ "$CHECK" = "smtp-test" ]; then
             python mail_worker.py --smtp-test
           elif [ "$CHECK" = "sample" ]; then
             python mail_worker.py --sample
