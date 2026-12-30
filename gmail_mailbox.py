@@ -137,6 +137,24 @@ class Gmail:
                 raise RuntimeError("Gmail did not return all requested message headers.")
         return [cache[uid] for uid in uids]
 
+    def sent_texts(self, mails):
+        from contextual_drafts import original_text
+
+        cache = self._select("sent")
+        if any(cache.get(mail.uid) is not mail for mail in mails):
+            raise RuntimeError("The sent folder changed during drafting.")
+        results = _check(self.connection.uid(
+            "FETCH", b",".join(mail.uid for mail in mails), "(UID BODY.PEEK[]<0.98304>)"
+        ))
+        bodies = {}
+        for item in results:
+            if isinstance(item, tuple):
+                uid = re.search(rb"\bUID (\d+)", item[0])
+                if uid:
+                    message = BytesParser(policy=policy.default).parsebytes(item[1])
+                    bodies[uid[1]] = original_text(message)
+        return [bodies[mail.uid] for mail in mails]
+
     def body(self, mail: Mail) -> EmailMessage:
         cache = self._select("all")
         if cache.get(mail.uid) is not mail:

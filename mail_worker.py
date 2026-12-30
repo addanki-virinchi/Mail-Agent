@@ -19,6 +19,7 @@ from gmail_mailbox import (
     AGENT_HEADER, Gmail, Mail, addresses, configured_address, message_ids,
     required_env, send_test_email,
 )
+from contextual_drafts import draft_batch
 from mail_backlog import (
     DAILY_EMAIL_LIMIT, business_days_after, contact_addresses, hash_id as _hash,
     manual_events, manual_followup_root, month_backlog,
@@ -33,37 +34,7 @@ MAX_REPLY_NOTICES = 10
 MAX_FOLLOWUPS_PER_RUN = 10
 SAMPLE_SIZE = 3
 DEMO_APPLICATION_ID = "<mail-agent-approval-test@example.invalid>"
-ROLE_SUBJECT = re.compile(
-    r"^(?:(?:job\s+)?application\s+for\s+(?:the\s+)?|(?:job\s+)?application\s*[:–-]\s*)",
-    re.IGNORECASE,
-)
 ROOT = Path(__file__).resolve().parent
-
-
-def followup_body(subject: str, applied: date, number: int) -> str:
-    day = f"{applied:%B} {applied.day}"
-    clean_subject = " ".join(subject.split())
-    role_match = ROLE_SUBJECT.match(clean_subject)
-    role = clean_subject[role_match.end():] if role_match else ""
-    role = re.sub(r"\s+(?:role|position)[.!]?$", "", role, flags=re.IGNORECASE)
-    if role and len(role) <= 120 and len(role.split()) <= 12:
-        reference = f"my {day} application for the {role} role"
-    elif clean_subject and clean_subject != "(no subject)" and len(clean_subject) <= 120 and len(clean_subject.split()) <= 12:
-        reference = f'my {day} application, sent under the subject “{clean_subject}”'
-    else:
-        reference = f"the application I sent on {day}"
-    if number == 1:
-        message = (
-            f"I wanted to check in on {reference}. I’m still interested in the opportunity "
-            "and would be glad to answer any questions about my application. "
-            "Is the team still reviewing applications?"
-        )
-    else:
-        message = (
-            f"I’m reaching out once more about {reference}. I remain interested in the opportunity. "
-            "If hiring is still underway, could you share when applicants might hear about next steps?"
-        )
-    return f"Hello,\n\n{message}\n\nThank you for your time."
 
 
 def prepare_approval_test(tracker: Tracker, controls: Controls, now: datetime):
@@ -325,6 +296,15 @@ class Worker:
     def notify(self, key: str, title: str, body: str, guard=None) -> bool:
         return _send_notification(self.settings, self.tracker, self.now, key, title, body, guard)
 
+    def draft_followup(self, mail, number):
+        body, = self.gmail.sent_texts([mail])
+        if not body:
+            return ""
+        item = {"subject": mail.subject, "sent": mail.received.date().isoformat(),
+                "number": number, "body": body}
+        draft, = draft_batch([item])
+        return draft
+
     def send_sample(self, run_id: str) -> int:
         today = self.now().date()
         self.start_date = today.replace(day=1)
@@ -338,10 +318,9 @@ class Worker:
                 or message_ids(mail.headers, "In-Reply-To", "References")
             ):
                 continue
-            applied = mail.received.astimezone(self.settings.timezone).date()
             selected[mail.id] = (
                 f"Subject: {mail.subject}\nOriginal contact: {', '.join(contacts)}\n\n"
-                + followup_body(mail.subject, applied, 1)
+                + (self.draft_followup(mail, 1) or "Review original: no application follow-up suggested.")
             )
             if len(selected) == SAMPLE_SIZE:
                 break
@@ -445,13 +424,26 @@ class Worker:
         if not digest or digest.state != "sent" or now.hour < 10 or now - digest.time < timedelta(hours=1):
             return
 
-        for app, number in due_apps[:MAX_FOLLOWUPS_PER_RUN]:
+        originals = {mail.id: mail for mail in self.gmail.scan("sent", self.since)}
+        previews = 0
+        for app, number in due_apps:
+            if previews >= MAX_FOLLOWUPS_PER_RUN:
+                break
+            if app.id not in originals:
+                continue
             if _emails_used(self.tracker, self.now()) >= DAILY_EMAIL_LIMIT:
                 break
             key = f"followup:{_hash(app.id)}:{number}"
+            if key in self.tracker.events:
+                continue
+            previews += 1
+            draft = self.draft_followup(originals[app.id], number)
+            if not draft:
+                self.tracker.record(key, "needs review", self.now())
+                continue
             body = (
                 f"Original subject: {app.role}\nOriginal contact: {app.contact}\n\n"
-                + followup_body(app.role, app.sent.astimezone(self.settings.timezone).date(), number)
+                + draft
             )
             sent = self.notify(
                 key, f"Follow-up {number} preview", body,

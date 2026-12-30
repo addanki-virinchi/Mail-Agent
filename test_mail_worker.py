@@ -13,7 +13,7 @@ from mail_controls import Command, Draft
 from mail_tracker import EVENT_HEADERS, TRACKER_HEADERS, Application, Event, Tracker
 from mail_worker import (
     DEMO_APPLICATION_ID, Settings, Worker, _hash, _reply_matches, business_days_after,
-    followup_body, main, prepare_approval_test,
+    main, prepare_approval_test,
 )
 
 UTC = ZoneInfo("UTC")
@@ -34,7 +34,11 @@ def email_at(mid, stamp, *, author, to=SETTINGS.sender, other=""):
 class WorkerTests(unittest.TestCase):
     def setUp(self):
         self.gmail = Mock()
-        self.gmail.scan.return_value = []
+        self.gmail.scan.return_value = [email_at(APP.id, APPLIED, author=SETTINGS.sender, to=APP.contact)]
+        self.gmail.sent_texts.return_value = ["My application for the Engineer position"]
+        model = patch("mail_worker.draft_batch", return_value=["Is the role still open?"])
+        self.model = model.start()
+        self.addCleanup(model.stop)
         self.tracker = Mock()
         self.tracker.events = {}
         self.apps = {APP.id: APP}
@@ -114,10 +118,10 @@ class WorkerTests(unittest.TestCase):
 
     def test_reply_or_hold_added_after_digest_prevents_preview(self):
         self.tracker.events[f"digest:{NOW.date()}"] = Event(2, "sent", NOW.replace(hour=8))
-        self.gmail.scan.return_value = [email_at("<reply@id>", NOW, author=APP.contact)]
+        self.gmail.scan.return_value += [email_at("<reply@id>", NOW, author=APP.contact)]
         with patch("mail_worker.send_test_email") as send:
             self.worker.preview_due_followups(self.apps.copy())
-            self.gmail.scan.return_value = []
+            self.gmail.scan.return_value = [email_at(APP.id, APPLIED, author=SETTINGS.sender, to=APP.contact)]
             self.apps[APP.id] = replace(APP, status="hold")
             self.worker.preview_due_followups({APP.id: APP})
         send.assert_not_called()
@@ -148,14 +152,13 @@ class WorkerTests(unittest.TestCase):
         self.assertNotIn("user3@example.net", send.call_args.args[-1])
         self.tracker.add.assert_not_called()
 
-    def test_followups_use_application_details_and_different_questions(self):
-        first = followup_body("Application for Software Engineer", APPLIED.date(), 1)
-        second = followup_body("Application for Software Engineer", APPLIED.date(), 2)
-        self.assertIn("December 25 application for the Software Engineer role", first)
-        self.assertIn("still reviewing applications", first)
-        self.assertIn("when applicants might hear about next steps", second)
-        self.assertTrue(all(len(draft.split()) < 80 for draft in (first, second)))
-        self.assertNotIn("(no subject)", followup_body("(no subject)", APPLIED.date(), 1))
+    def test_same_subject_uses_each_original_body(self):
+        for mid, body in [("<one@id>", "I applied for QA"), ("<two@id>", "Seeking Python openings")]:
+            mail = email_at(mid, NOW, author=SETTINGS.sender)
+            self.gmail.sent_texts.return_value = [body]
+            self.worker.draft_followup(mail, 1)
+            self.assertEqual(self.model.call_args.args[0][0]["body"], body)
+            self.gmail.sent_texts.assert_called_with([mail])
 
     def test_approval_demo_is_synthetic_and_does_not_send(self):
         controls = Mock()
