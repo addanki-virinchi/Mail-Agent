@@ -5,6 +5,7 @@
   <h1>Application inbox</h1>
   <span class="mode">{% if live %}Live: approved follow-ups go to recipients{% else %}Test mode{% if recipient %} · {{ recipient }}{% endif %}{% endif %}</span>
 </div>
+{% if deployed_commit %}<p class="muted">Deployed commit <code>{{ deployed_commit }}</code></p>{% endif %}
 <section class="card backlog">
   <h2>Month-to-date follow-up backlog</h2>
   {% if backlog %}
@@ -66,7 +67,7 @@
         <label for="instruction">Instruction</label>
         <input id="instruction" name="instruction" type="text" maxlength="1000" required
                placeholder="{% if selected %}Follow up and ask them to call me on …{% else %}Follow up with everyone due{% endif %}">
-        <p class="hint">Say what the follow-up should say and you’ll review a draft before anything is sent. Applications with the same subject share one draft. You can also type “called Acme” or “don’t follow up.”</p>
+        <p class="hint">{% if selected %}Draft a follow-up for this application, or type “called” or “don’t follow up.”{% else %}Type “follow up with everyone due” to review drafts and choose recipients, or “called Acme” to update an application.{% endif %}</p>
         <button type="submit">Preview action</button>
       </form>
     </section>
@@ -94,7 +95,12 @@
         {% for command in commands %}
           <li>
             <strong>{{ labels.get(command.action, command.action) }}</strong>
-            <span class="status">{{ command.state|capitalize }}</span>
+            <span class="status">
+              {% if command.state == 'review' %}Needs review
+              {% elif command.state == 'done' and (command.action == 'send reply' or (command.action == 'send followup' and command.revision.startswith('test:'))) %}Sent to test inbox
+              {% elif command.state == 'done' and command.action == 'send followup' %}Sent
+              {% else %}{{ command.state|capitalize }}{% endif %}
+            </span>
             <p>{{ names.get(command.application_id, '') }}</p>
             {% if command.result %}<p>{{ command.result }}</p>{% endif %}
           </li>

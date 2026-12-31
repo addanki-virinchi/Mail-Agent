@@ -119,19 +119,30 @@ class WebAppTests(unittest.TestCase):
         }).status_code, 409)
         self.store.enqueue.assert_not_called()
 
-    def test_followup_drafts_once_per_subject_and_queues_only_ticked_recipients(self):
+    def test_selected_followup_only_includes_the_selected_application(self):
         first = replace(APP, status="waiting")
         second = replace(first, id="<second@id>", contact="jobs@other.example")
-        other = replace(first, id="<other@id>", role="Designer", contact="x@design.example")
-        self.store.applications.return_value = {app.id: app for app in (first, second, other)}
+        self.store.applications.return_value = {app.id: app for app in (first, second)}
+        self.sign_in()
+        with patch("contextual_drafts.generate_text", return_value="Can we talk?"):
+            response, _ = self.preview("follow up")
+        self.assertIn(first.contact.encode(), response.data)
+        self.assertNotIn(second.contact.encode(), response.data)
+        self.assertIn(b'value="0:0" checked', response.data)
+
+    def test_bulk_followups_share_a_draft_per_subject_and_require_selection(self):
+        first = replace(APP, status="waiting", next_date="2000-01-01")
+        second = replace(first, id="<second@id>", contact="jobs@other.example")
+        self.store.applications.return_value = {app.id: app for app in (first, second)}
         self.sign_in()
         with patch("contextual_drafts.generate_text", return_value="Please call me on 12345.") as model, \
                 patch("web_app._dispatch_worker", return_value=False), \
                 patch.dict("os.environ", {"MAIL_SEND_MODE": ""}):
-            response, token = self.preview("follow up and ask them to call me on 12345")
+            response, token = self.preview("follow up and ask them to call me on 12345", selected="")
             model.assert_called_once()
             self.assertIn(b"jobs@other.example", response.data)
-            self.assertNotIn(b"x@design.example", response.data)
+            self.assertNotIn(b'value="0:0" checked', response.data)
+            self.assertNotIn(b'value="0:1" checked', response.data)
             self.store.enqueue.assert_not_called()
             self.client.post("/approve-followups", data={
                 "csrf": "test-csrf", "token": token, "send": "0:1", "text-0": "Edited text",
@@ -140,7 +151,7 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(
             (command.action, command.revision, command.text), ("send followup", "test:1", "Edited text")
         )
-        self.assertIn(command.application_id, {first.id, second.id})
+        self.assertEqual(command.application_id, second.id)
 
     def test_dispatch_requests_existing_worker_workflow(self):
         env = {

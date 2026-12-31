@@ -70,10 +70,11 @@ jobs:
           python-version: "3.10"
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      - name: Run mail worker in test mode
+      - name: Run mail worker
         env:
           CHECK: ${{ inputs.check }}
           FULL_WORKER_ENABLED: ${{ vars.MAIL_AGENT_SCHEDULE_ENABLED }}
+          RECOVER_TEST_APPROVALS: ${{ vars.MAIL_AGENT_RECOVER_TEST_APPROVALS }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -89,6 +90,9 @@ jobs:
           MAIL_SEND_MODE: ${{ vars.MAIL_SEND_MODE }}
         run: |
           if [ "$CHECK" = "scan" ] || { [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$FULL_WORKER_ENABLED" != "true" ]; }; then
+            if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$RECOVER_TEST_APPROVALS" = "true" ]; then
+              MAIL_SEND_MODE=test python mail_worker.py --recover-approvals
+            fi
             python mail_worker.py --scan
           elif [ "$CHECK" = "smtp-test" ]; then
             python mail_worker.py --smtp-test

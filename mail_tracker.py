@@ -7,6 +7,7 @@ from datetime import datetime
 
 import gspread
 
+DEFAULT_TRACKER_TAB = "Mail Agent"
 TRACKER_HEADERS = (
     "Company", "Role", "Contact", "Message ID", "Applied at", "Status",
     "Follow-ups sent", "Next date", "Notes",
