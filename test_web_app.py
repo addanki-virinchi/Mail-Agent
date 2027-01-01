@@ -64,7 +64,7 @@ class WebAppTests(unittest.TestCase):
         dashboard = self.client.get("/dashboard", query_string={"application": APP.id})
         self.assertIn(b"Tell the agent what to do", dashboard.data)
         self.assertIn(b"Reply draft", dashboard.data)
-        self.assertIn(b"Month-to-date follow-up backlog", dashboard.data)
+        self.assertIn(b"Contact totals and daily email limit", dashboard.data)
         self.assertIn(b"0 / 400", dashboard.data)
         self.assertEqual(dashboard.headers["Cache-Control"], "no-store")
 

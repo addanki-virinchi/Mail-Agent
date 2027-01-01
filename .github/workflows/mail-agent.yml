@@ -17,6 +17,7 @@ on:
           - sample
           - prepare-approval-test
           - scan
+          - monitor
           - approvals
           - worker
 
@@ -55,7 +56,7 @@ jobs:
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' &&
       (inputs.check == 'worker' || inputs.check == 'smtp-test' || inputs.check == 'sample' ||
-      inputs.check == 'scan' || inputs.check == 'approvals' || inputs.check == 'prepare-approval-test'))
+      inputs.check == 'scan' || inputs.check == 'monitor' || inputs.check == 'approvals' || inputs.check == 'prepare-approval-test'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
@@ -74,6 +75,7 @@ jobs:
         env:
           CHECK: ${{ inputs.check }}
           FULL_WORKER_ENABLED: ${{ vars.MAIL_AGENT_SCHEDULE_ENABLED }}
+          MONITOR_REPLIES: ${{ vars.MAIL_AGENT_MONITOR_REPLIES }}
           RECOVER_TEST_APPROVALS: ${{ vars.MAIL_AGENT_RECOVER_TEST_APPROVALS }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
@@ -93,7 +95,13 @@ jobs:
             if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$RECOVER_TEST_APPROVALS" = "true" ]; then
               MAIL_SEND_MODE=test python mail_worker.py --recover-approvals
             fi
-            python mail_worker.py --scan
+            if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$MONITOR_REPLIES" = "true" ]; then
+              python mail_worker.py --monitor
+            else
+              python mail_worker.py --scan
+            fi
+          elif [ "$CHECK" = "monitor" ]; then
+            python mail_worker.py --monitor
           elif [ "$CHECK" = "smtp-test" ]; then
             python mail_worker.py --smtp-test
           elif [ "$CHECK" = "sample" ]; then

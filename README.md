@@ -65,6 +65,7 @@ Open **Settings → Secrets and variables → Actions** in that repository. Add 
 | Variables | `MAIL_AGENT_WEB_URL` | HTTPS URL of the Render dashboard, included in notifications |
 | Variables | `MAIL_AGENT_SCHEDULE_ENABLED` | Set to `true` to enable the full scheduled worker. Otherwise scheduled runs refresh the backlog. |
 | Variables | `MAIL_AGENT_RECOVER_TEST_APPROVALS` | Set to `true` to process queued status changes and test-mode sends on scheduled backlog runs. Live approvals stay queued for an explicit approvals run. |
+| Variables | `MAIL_AGENT_MONITOR_REPLIES` | With full worker disabled, set to `true` for scheduled mailbox scans and AI reply drafts. The manual `monitor` option also runs this mode. It sends no email. |
 | Secrets | `RENDER_DEPLOY_HOOK_URL` | Render dashboard deploy hook, used after CI passes |
 
 Enable 2-Step Verification on the sending account and create an app password for the SMTP test. [Google app password setup](https://support.google.com/mail/answer/185833)
@@ -88,6 +89,8 @@ Mail-Agent looks for manually sent follow-ups by Gmail thread, reply headers, or
 The hard limit is **400 Mail-Agent emails per calendar day**, including reports, notices, replies, follow-up previews, and the SMTP test. An uncertain SMTP attempt reserves a slot. The worker stops sending when the limit is reached and leaves eligible work for a later day. The limit uses `MAIL_TIMEZONE` and applies to Mail-Agent's own sends. Gmail also has its own account-wide limits. [Gmail sending limits](https://support.google.com/mail/answer/22839)
 
 ## Dashboard
+
+Set `MAIL_START_DATE=2026-12-01` to keep December mail visible across month boundaries. **Follow up** lists individual threads due for a first follow-up. **Replies** includes pending messages and draft responses. Choose an email to review a draft or pause follow-ups. **All mail** searches all tracked subjects and addresses. Contact totals count distinct addresses across threads.
 
 Sign in with your dashboard password. Select an application, type an instruction, and click **Preview action**. For example, “called Acme” selects a matching application and proposes marking it called. On a selected application, “don’t follow up” proposes a hold. Open a reply draft to edit it yourself or ask “make it shorter.” Use **Approve** on the review screen to queue the exact action. **Approval activity** shows what the worker did.
 

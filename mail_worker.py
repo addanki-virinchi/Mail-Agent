@@ -303,6 +303,8 @@ class Worker:
                 bounce_ids, contacts = self.bounces[mail.uid]
                 ids.update(bounce_ids)
             matches = _reply_matches(mail, apps, ids, contacts)
+            if not ids.intersection(apps):
+                matches = [app for app in matches if contacts.intersection(contact_addresses(app))]
             if matches:
                 yield key, mail, matches
 
@@ -349,16 +351,15 @@ class Worker:
             logger.info("Sample send skipped because it was already attempted or the daily cap was reached.")
         return len(selected)
 
-    def process_replies(self, apps: dict[str, Application]):
+    def process_replies(self, apps: dict[str, Application], *, notify=True):
         for index, (key, mail, matches) in enumerate(self.pending_replies(apps)):
-            if index >= MAX_REPLY_NOTICES or _emails_used(self.tracker, self.now()) >= DAILY_EMAIL_LIMIT:
+            if index >= MAX_REPLY_NOTICES or (notify and _emails_used(self.tracker, self.now()) >= DAILY_EMAIL_LIMIT):
                 break
             context = "\n".join(f"- {app.role} ({app.contact})" for app in matches)
             latest = self.tracker.applications()
             already_stopped = any(
                 app.id in latest and (
-                    latest[app.id].status.strip().casefold() != "waiting"
-                    or self.followup_state(latest[app.id])[0] >= 2
+                    latest[app.id].status.strip().casefold() in {"hold", "called", "not a job"}
                 )
                 for app in matches
             )
@@ -389,7 +390,7 @@ class Worker:
             for app in matches:
                 fresh = self.tracker.applications().get(app.id)
                 if fresh:
-                    if fresh.status.strip().casefold() == "follow-ups complete":
+                    if fresh.status.strip().casefold() in {"follow-ups complete", "replied", "interview", "needs review"}:
                         self.tracker.set_status(fresh, status)
                     else:
                         self.tracker.stop(fresh, status)
@@ -398,7 +399,10 @@ class Worker:
             body = f"{title}\n\nApplications:\n{context}\n\nEmail subject: {mail.subject}\n\n{summary}"
             if draft and status in {"replied", "interview"}:
                 body += f"\n\nDraft for your review:\n{draft}"
-            self.notify(key, title, body)
+            if notify:
+                self.notify(key, title, body)
+            else:
+                self.tracker.record(key, "handled", self.now())
 
     def followup_state(self, app: Application, *, preview=False) -> tuple[int, date | None]:
         activity = [stamp for stamp, _ in self.observed.get(_hash(app.id), [])]
@@ -561,11 +565,23 @@ class Worker:
 
     def report_backlog(self, *, notify=True):
         apps = self.tracker.applications()
+        if not notify:
+            updates = []
+            for app in apps.values():
+                if app.status.strip().casefold() != "waiting":
+                    continue
+                count, due = self.followup_state(app)
+                timing = [str(count), due.isoformat() if due else ""]
+                if timing != [app.followups, app.next_date]:
+                    updates.append({"range": f"G{app.row}:H{app.row}", "values": [timing]})
+            if updates:
+                self.tracker.apps.batch_update(updates, raw=True)
         unresolved = {app.id for _, _, matches in self.pending_replies(apps) for app in matches}
         now = self.now()
-        report = month_backlog(apps, self.observed, unresolved, now, _emails_used(self.tracker, now))
+        report = month_backlog(apps, self.observed, unresolved, now, _emails_used(self.tracker, now),
+                               self.settings.start_date)
         self.controls.save_backlog(report)
-        key = f"backlog:{report.start.isoformat()}"
+        key = f"backlog:{now.date().replace(day=1).isoformat()}"
         if notify and key not in self.tracker.events:
             body = (
                 f"Sent mail reviewed from {report.start} through {report.today}.\n\n"
@@ -708,6 +724,7 @@ def main(argv=None) -> int:
     mode.add_argument("--sample", action="store_true", help="Read up to three sample messages and send one test report.")
     mode.add_argument("--prepare-approval-test", action="store_true", help="Add a synthetic reply draft for dashboard testing.")
     mode.add_argument("--scan", action="store_true", help="Refresh the dashboard without sending email.")
+    mode.add_argument("--monitor", action="store_true", help="Scan and prepare reply drafts without sending email.")
     mode.add_argument("--approvals", action="store_true", help="Process approved dashboard commands only.")
     mode.add_argument("--recover-approvals", action="store_true", help="Process queued actions and test sends only.")
     args = parser.parse_args(argv)
@@ -764,9 +781,11 @@ def main(argv=None) -> int:
                 return 0
             controls = Controls(tracker.book, settings.tab)
             worker = Worker(settings, mailbox, tracker, controls)
-            if args.scan:
+            if args.scan or args.monitor:
                 worker.configure_scan_window()
                 worker.import_applications()
+                if args.monitor:
+                    worker.process_replies(tracker.applications(), notify=False)
                 report = worker.report_backlog(notify=False)
                 logger.info("Dashboard refreshed: %d due and %d waiting.", len(report.due), len(report.waiting))
             elif args.approvals or args.recover_approvals:

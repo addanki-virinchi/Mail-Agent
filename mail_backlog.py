@@ -80,6 +80,8 @@ class Backlog:
     waiting: tuple[str, ...]
     unresolved: int
     emails_used: int
+    refreshed: str = ""
+    pending_ids: tuple[str, ...] = ()
 
     @property
     def total(self) -> int:
@@ -95,6 +97,8 @@ class Backlog:
             ["today", self.today.isoformat()],
             ["unresolved", str(self.unresolved)],
             ["emails_used", str(self.emails_used)],
+            *([["refreshed", self.refreshed]] if self.refreshed else []),
+            *[["pending", mid] for mid in self.pending_ids],
             *[["due", address] for address in self.due],
             *[["waiting", address] for address in self.waiting],
         ]
@@ -109,6 +113,7 @@ class Backlog:
             tuple(value for kind, value in rows if kind == "due"),
             tuple(value for kind, value in rows if kind == "waiting"),
             int(values["unresolved"]), int(values["emails_used"]),
+            values.get("refreshed", ""), tuple(value for kind, value in rows if kind == "pending"),
         )
 
 
@@ -118,9 +123,10 @@ def month_backlog(
     unresolved: set[str],
     now: datetime,
     emails_used: int,
+    start_date: date | None = None,
 ) -> Backlog:
     today = now.date()
-    start = today.replace(day=1)
+    start = start_date or today.replace(day=1)
     due, waiting = set(), set()
     month_unresolved = 0
     for app in applications.values():
@@ -139,4 +145,5 @@ def month_backlog(
             due.update(missing)
         else:
             waiting.update(missing)
-    return Backlog(start, today, tuple(sorted(due)), tuple(sorted(waiting - due)), month_unresolved, emails_used)
+    return Backlog(start, today, tuple(sorted(due)), tuple(sorted(waiting - due)), month_unresolved,
+                   emails_used, now.isoformat(timespec="minutes"), tuple(sorted(unresolved)))

@@ -318,12 +318,28 @@ def create_app(test_config=None) -> Flask:
             command for command in reversed(store.commands())
             if selected is None or command.application_id == selected.id
         ][:12]
-        draft = store.drafts().get(selected.id) if selected and selected.status.strip().casefold() in REPLY_STATUSES else None
+        backlog = store.backlog()
+        pending = set(backlog.pending_ids) if backlog else set()
+        today = backlog.today if backlog else datetime.now(timezone.utc).date()
+        due = [item for item in applications if _waiting(item) and item.id not in pending
+               and _followups_sent(item) == 0 and _is_due(item, today)
+               and (not backlog or item.sent.date() >= backlog.start)]
+        replies = [item for item in applications if item.id in pending or
+                   item.status.strip().casefold() in REPLY_STATUSES | {"needs review", "bounced", "rejected"}]
+        view = request.args.get("view", "due")
+        views = {"due": due, "replies": replies, "all": applications}
+        if view not in views:
+            view = "due"
+        query = request.args.get("q", "").strip().casefold()
+        results = [item for item in views[view] if query in f"{item.role} {item.contact} {item.company}".casefold()]
+        draft = store.drafts().get(selected.id) if selected else None
         return render_template(
-            "dashboard.html", applications=applications, selected=selected, draft=draft,
+            "dashboard.html", applications=results, selected=selected, draft=draft,
+            view=view, query=query, due_count=len(due), reply_count=len(replies), pending=pending,
+            can_reply=selected and selected.status.strip().casefold() in REPLY_STATUSES,
             commands=commands, labels=ACTION_LABELS, csrf=_csrf(),
             owner=OWNER, recipient=os.environ.get("NOTIFICATION_EMAIL", ""),
-            backlog=store.backlog(), live=_live(), names=names,
+            backlog=backlog, live=_live(), names=names,
             deployed_commit=app.config["DEPLOYED_COMMIT"],
         )
 
@@ -343,7 +359,12 @@ def create_app(test_config=None) -> Flask:
             if selected and selected not in applications:
                 raise ValueError("The selected application is no longer in the tracker.")
             if edited is None and _wants_followups(applications, selected, instruction):
-                groups = _draft_followups(applications, applications.get(selected), instruction)
+                backlog = store.backlog()
+                pending = set(backlog.pending_ids) if backlog else set()
+                if selected in pending:
+                    raise ValueError("A reply is waiting for review. Check it before following up.")
+                eligible = {key: item for key, item in applications.items() if key not in pending}
+                groups = _draft_followups(eligible, applications.get(selected), instruction)
                 token = followup_signer.dumps({
                     "id": secrets.token_urlsafe(18), "live": _live(),
                     "groups": [[[item.id, _followups_sent(item) + 1] for item in group["apps"]] for group in groups],

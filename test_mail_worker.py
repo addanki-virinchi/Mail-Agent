@@ -33,6 +33,23 @@ def email_at(mid, stamp, *, author, to=SETTINGS.sender, other=""):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_monitor_prepares_reply_without_sending_mail(self):
+        self.worker.controls = Mock()
+        self.gmail.scan.return_value = [email_at("<new@id>", NOW, author=APP.contact)]
+        with patch("mail_worker._classify", return_value=("interview", "Asked about availability", "What time?")), patch("mail_worker.send_test_email") as send:
+            self.worker.process_replies(self.apps.copy(), notify=False)
+        send.assert_not_called()
+        self.assertEqual(self.worker.controls.save_draft.call_args.args[0].text, "What time?")
+        self.assertEqual(self.apps[APP.id].status, "interview")
+
+    def test_january_keeps_december_threads_and_pending_replies(self):
+        january = NOW.replace(year=2027, month=1, day=1)
+        other = replace(APP, id="<second@id>", contact="second@example.invalid")
+        report = month_backlog({**self.apps, other.id: other}, {}, {other.id}, january, 0, date(2026, 12, 1))
+        self.assertEqual(report.due, (APP.contact,))
+        self.assertEqual(report.pending_ids, (other.id,))
+        self.assertEqual(type(report).from_rows(report.rows()), report)
+
     def setUp(self):
         self.gmail = Mock()
         self.gmail.scan.return_value = [email_at(APP.id, APPLIED, author=SETTINGS.sender, to=APP.contact)]

@@ -2,12 +2,18 @@
 {% block title %}Application inbox · Mail-Agent{% endblock %}
 {% block content %}
 <div class="page-heading">
-  <h1>Application inbox</h1>
+  <h1>Mail inbox</h1>
   <span class="mode">{% if live %}Live: approved follow-ups go to recipients{% else %}Test mode{% if recipient %} · {{ recipient }}{% endif %}{% endif %}</span>
 </div>
 {% if deployed_commit %}<p class="muted">Deployed commit <code>{{ deployed_commit }}</code></p>{% endif %}
-<section class="card backlog">
-  <h2>Month-to-date follow-up backlog</h2>
+<nav class="tabs" aria-label="Mail folders">
+  {% for key, label, count in [('due','Follow up',due_count),('replies','Replies',reply_count),('all','All mail',none)] %}
+  <a href="{{ url_for('dashboard', view=key) }}" {% if view == key %}aria-current="page"{% endif %}>{{ label }}{% if count is not none %} · {{ count }}{% endif %}</a>
+  {% endfor %}
+</nav>
+{% if backlog and backlog.refreshed %}<p class="hint">Since {{ backlog.start.strftime('%d %b %Y') }} · Last scan {{ backlog.refreshed.replace('T',' ') }}</p>{% endif %}
+<details class="card backlog">
+  <summary>Contact totals and daily email limit</summary>
   {% if backlog %}
   <p class="muted">{{ backlog.start.strftime('%b %d') }} to {{ backlog.today.strftime('%b %d, %Y') }} · Unique recipient addresses</p>
   <dl class="backlog-metrics">
@@ -27,27 +33,33 @@
   {% else %}
   <p class="muted">The first worker run will count the addresses in this month’s sent mail.</p>
   {% endif %}
-</section>
+</details>
 <div class="workspace">
   <aside class="card tracker">
-    <h2>Applications</h2>
+    <h2>{{ {'due':'First follow-up due','replies':'Incoming replies','all':'All tracked emails'}[view] }}</h2>
+    <form class="search" method="get">
+      <input type="hidden" name="view" value="{{ view }}">
+      <input type="text" name="q" value="{{ query }}" placeholder="Search email or subject" aria-label="Search email or subject">
+      <button>Find</button>
+    </form>
     {% if applications %}
       <ul class="application-list">
       {% for app in applications %}
         <li>
-          <a href="{{ url_for('dashboard', application=app.id) }}" {% if selected and selected.id == app.id %}aria-current="page"{% endif %}>
+          <a href="{{ url_for('dashboard', application=app.id, view=view, q=query) }}" {% if selected and selected.id == app.id %}aria-current="page"{% endif %}>
             <strong>{{ app.role }}</strong>
-            <span>{{ app.company }} · {{ app.sent.strftime('%b %d') }}</span>
-            <small>{{ app.status|capitalize }}</small>
+            <span>{{ app.contact }} · {{ app.sent.strftime('%d %b') }}</span>
+            <small>{{ 'Reply awaiting scan' if app.id in pending else app.status|capitalize }}</small>
           </a>
         </li>
       {% endfor %}
       </ul>
     {% else %}
-      <p class="muted">Applications will appear after the Gmail worker runs.</p>
+      <p class="muted">No matching emails in this view.</p>
     {% endif %}
   </aside>
-  <div class="details">
+  <div class="details{% if selected %} opened{% endif %}">
+    {% if selected %}<a href="{{ url_for('dashboard', view=view, q=query) }}">← Back to list</a>{% endif %}
     <section class="card">
       {% if selected %}
         <div class="selection">
@@ -60,21 +72,32 @@
           {% if selected.next_date %}<div><dt>Next follow-up</dt><dd>{{ selected.next_date }}</dd></div>{% endif %}
         </dl>
       {% endif %}
-      <h2>Tell the agent what to do</h2>
+      {% if selected and selected.id in pending %}
+        <p class="notice">A new reply is waiting for processing. Check back after the next scan.</p>
+      {% elif selected and selected.status|lower == 'waiting' %}
+      <form method="post" action="{{ url_for('preview') }}" class="actions">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="application" value="{{ selected.id }}">
+        <button name="instruction" value="Follow up politely and ask for an update">Draft follow-up</button>
+        <button name="instruction" value="hold" class="text-button">Pause follow-ups</button>
+      </form>
+      {% endif %}
+      {% if draft and draft.summary %}<p class="summary">{{ draft.summary }}</p>{% endif %}
+      <details {% if not selected %}open{% endif %}><summary>Tell the agent what to do</summary>
       <form method="post" action="{{ url_for('preview') }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="application" value="{{ selected.id if selected else '' }}">
         <label for="instruction">Instruction</label>
         <input id="instruction" name="instruction" type="text" maxlength="1000" required
-               placeholder="{% if selected %}Follow up and ask them to call me on …{% else %}Follow up with everyone due{% endif %}">
+               placeholder="{% if can_reply %}Make the reply shorter{% elif selected %}Ask for a call tomorrow{% else %}Follow up with everyone due{% endif %}">
         <p class="hint">{% if selected %}Draft a follow-up for this application, or type “called” or “don’t follow up.”{% else %}Type “follow up with everyone due” to review drafts and choose recipients, or “called Acme” to update an application.{% endif %}</p>
         <button type="submit">Preview action</button>
       </form>
+      </details>
     </section>
-    {% if draft and draft.text %}
+    {% if draft and draft.text and can_reply and selected.id not in pending %}
     <section class="card">
       <h2>Reply draft</h2>
-      {% if draft.summary %}<p class="summary">{{ draft.summary }}</p>{% endif %}
       <form method="post" action="{{ url_for('preview') }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="application" value="{{ selected.id }}">
