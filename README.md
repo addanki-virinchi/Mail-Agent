@@ -1,5 +1,14 @@
 # Mail-Agent
 
+## Phone workflow and test mode
+
+GitHub Actions checks Gmail at minutes 07 and 37. Scheduled runs can start late. The worker reads Sent and All Mail from 1 December 2026 by default and includes future mail. It processes up to ten incoming messages per pass. Gemini summarizes messages and drafts responses using the original sent email when available. Fill in verified facts in `profile.md` for personalized responses. Set `OPENAI_API_KEY` in both GitHub and Render to enable fallback on transient Gemini errors.
+
+1. Start with `MAIL_SEND_MODE=test` in GitHub and Render. Set `MAIL_AGENT_MONITOR_REPLIES=true` for monitoring and drafting without automatic email. Set `MAIL_AGENT_SCHEDULE_ENABLED=true` when ready to test the complete worker with previews delivered to `NOTIFICATION_EMAIL`.
+2. Open **Follow up** for due conversations. **Replies** includes incoming messages. **Drafts** shows replies awaiting approval. **Sent** lists conversations with recorded sends, and **Paused** shows stopped contacts. **Chat with Agent** accepts requests such as “Show positive responses” and “Follow up with everyone I emailed last week”. Select a conversation first for individual instructions or rewrites.
+3. Review an individual draft, approve it, then check the test inbox and approval activity. The dashboard needs `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD` for on-demand access to the original sent text. Configure the same tracker and sender for both services.
+4. Only after personal verification, enable `MAIL_SEND_MODE=live` on both services and `MAIL_AUTO_FOLLOWUPS=true` on GitHub for automatic delivery. The full scheduled worker must also be enabled. This includes eligible historical mail. Automatic delivery requires a single original To address, a readable message with an outstanding request and no blocking reply or pause. A live reply always requires a separate approval for that draft. Test approvals retain their test destination.
+
 ## Model connection checks
 
 Run these commands in PowerShell from the Mail-Agent folder. The local tests use mocked API calls and do not need keys.
@@ -35,7 +44,7 @@ From the project folder, install the updated requirements and run the offline te
 & .\.venv\Scripts\python.exe -m unittest -v
 ```
 
-For a live read-only check, fill in `GMAIL_APP_PASSWORD` in `.env`. Mail-Agent starts with the first day of the current month. You can extend the scan to an earlier date with `MAIL_START_DATE` in `YYYY-MM-DD` format. Set `MAIL_TIMEZONE` if you want to use a timezone other than UTC. The address fields are prefilled.
+For a live read-only check, fill in `GMAIL_APP_PASSWORD` in `.env`. Override the start date with `MAIL_START_DATE` in `YYYY-MM-DD` format. Set `MAIL_TIMEZONE` for a timezone other than UTC.
 
 ```powershell
 & .\.venv\Scripts\python.exe mail_worker.py --dry-run
@@ -76,13 +85,13 @@ For the worker, enable the Google Sheets API for the service account project and
 
 Choose `sample` from the manual workflow menu to check up to three recent sent messages. This sends one preview report to the notification address without importing applications or sending to the original recipients. Choose `worker` for a full test-mode scan when the tracker is private and the sample looks right. With `MAIL_AGENT_SCHEDULE_ENABLED=true`, GitHub schedules worker runs at minutes 07 and 37 of each hour. Scheduled runs can be delayed. [Scheduled workflow behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
-All worker emails go to `NOTIFICATION_EMAIL`. Follow-ups are standalone previews with the original contact in the body. The due-date calculation uses Monday through Friday. A digest goes out on weekdays with due items after 08:00 local time. Previews start after 10:00 and at least one hour after the digest. Set a tracker row's **Status** to `hold`, `called`, or `not a job` to stop its previews.
+The first follow-up is due after two working days and the second five working days after the first. Working days are Monday through Friday. On weekdays with due items the full worker sends a digest after 08:00 local time. Automatic follow-ups start after 10:00 and at least one hour after the digest. Set **Status** to `hold`, `called`, or `not a job` to stop them.
 
 If a job fails during a send, the Events tab may show `reserved`. Check delivery before clearing it because subsequent runs skip that send.
 
 ### Backlog and daily limit
 
-On its first worker run each month, Mail-Agent emails the notification address a snapshot of the number of unique recipients who still need a first follow-up, split between due contacts and contacts still in the two-business-day waiting period. The dashboard refreshes the counts and the full address list each run. It uses the configured Gmail account's Sent and All Mail from the first of the current month through today. Existing tracked applications from earlier months can still receive follow-up previews.
+The first full worker run each month reports unique contacts awaiting a first follow-up across the configured date range. The dashboard lists each conversation separately.
 
 Mail-Agent looks for manually sent follow-ups by Gmail thread, reply headers, or a recognizable follow-up subject at the same address. A new standalone message with an unrelated subject may go unmatched. The report leaves out closed applications and already-followed addresses, and lists replies awaiting review separately. Test previews leave the original recipient's first-follow-up status unchanged. [Gmail thread IDs](https://developers.google.com/workspace/gmail/imap/imap-extensions#access_to_the_gmail_thread_id_x-gm-thrid)
 
@@ -100,9 +109,9 @@ For a test that uses no real application, run `prepare-approval-test` from the *
 
 ### Follow-ups from an instruction
 
-Select a waiting application and type what the follow-up should say, such as "follow up and ask them to call me on <number>". Mail-Agent drafts a follow-up for that application. With no application selected, "follow up with everyone due" drafts one email per subject, up to 10 subjects. Edit the drafts, tick the applications to include, and approve. Live delivery uses the original threads. Each application is limited to two follow-ups.
+Select a waiting conversation and describe the follow-up. With no conversation selected, "follow up with everyone due" prepares up to ten separate drafts based on individual original messages, including messages with identical subjects. Edit the drafts, tick the conversations to include, and approve. Live delivery uses the original threads.
 
-Test mode is the default and sends approved follow-ups to `NOTIFICATION_EMAIL`. New automatic previews have their own event keys. Real follow-up counts use observed Sent mail and confirmed live sends. If an older tracker row was closed by test previews, check Gmail Sent before returning it to `waiting`. Resolve any older `reserved` event against Gmail Sent before retrying. Approved replies to people who wrote back go to the test inbox.
+Test previews have their own event keys. Real follow-up counts use observed Sent mail and confirmed live sends. If an older tracker row was closed by test previews, check Gmail Sent before returning it to `waiting`. Resolve any older `reserved` event against Gmail Sent before retrying.
 
 Approvals are sent by the GitHub Actions worker. Set `GITHUB_ACTIONS_TOKEN` so the dashboard can start it, or run the workflow with `approvals`.
 

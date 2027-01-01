@@ -95,6 +95,8 @@ button.text-button:hover { background: transparent; color: #183325; }
 .activity-list li { display: grid; gap: .35rem; grid-template-columns: 1fr auto; align-items: start; padding: .75rem 0; border-bottom: 1px solid var(--line); }
 .activity-list p { grid-column: 1 / -1; margin: 0; font-size: .85rem; color: var(--muted); }
 .tabs, .search { display: flex; gap: 6px; margin-bottom: 14px; }
+.tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); }
+.workspace:has(> .details:only-child) { grid-template-columns: minmax(0, 1fr); }
 .tabs a { flex: 1; text-align: center; text-decoration: none; padding: 14px 3px; font-size: .88rem; font-weight: 650; border-radius: 8px; }
 .tabs a[aria-current] { background: var(--accent); color: white; }
 .search input, .selection > div, .draft-group { min-width: 0; }

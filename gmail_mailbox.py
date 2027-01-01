@@ -165,6 +165,22 @@ class Gmail:
                 return BytesParser(policy=policy.default).parsebytes(part[1])
         raise RuntimeError("Gmail did not return a matched message.")
 
+    def original(self, mid: str) -> str:
+        """Fetch only the original sent message selected in the dashboard."""
+        from contextual_drafts import original_text
+
+        if not re.fullmatch(r'<[^<>"\\\s]+>', mid) or not mid.isascii():
+            raise ValueError("This message has an unsupported ID. Review it in Gmail.")
+        self._select("sent")
+        result = _check(self.connection.uid("SEARCH", None, "HEADER", "Message-ID", f'"{mid}"'))
+        for uid in result[0].split():
+            for part in _check(self.connection.uid("FETCH", uid, "(BODY.PEEK[]<0.98304>)")):
+                if isinstance(part, tuple):
+                    message = BytesParser(policy=policy.default).parsebytes(part[1])
+                    if message_ids(message, "Message-ID") == {mid}:
+                        return original_text(message)
+        raise ValueError("The original email is unavailable in Sent.")
+
 
 def send_test_email(sender: str, password: str, recipient: str, subject: str, body: str):
     """The test recipient is the only SMTP recipient and the only To header."""
