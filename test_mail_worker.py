@@ -33,6 +33,49 @@ def email_at(mid, stamp, *, author, to=SETTINGS.sender, other=""):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_automatic_followup_requires_opt_in_and_sends_once(self):
+        self.worker.settings = replace(SETTINGS, live=True)
+        self.tracker.events[f"digest:{NOW.date()}"] = Event(2, "sent", NOW.replace(hour=8))
+        with patch("mail_worker.send_followup") as send:
+            self.worker.preview_due_followups(self.apps)
+            send.assert_not_called()
+            self.worker.settings = replace(SETTINGS, live=True, automatic=True)
+            self.worker.preview_due_followups(self.apps)
+            self.worker.preview_due_followups(self.apps)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[2:5], ([APP.contact], APP.role, APP.id))
+
+    def test_unrelated_incoming_thread_gets_a_draft_without_outgoing_followup(self):
+        self.worker.controls = Mock()
+        self.gmail.scan.return_value = [email_at("<new@id>", NOW, author="new@example.org")]
+        with patch("mail_worker._classify", return_value=("positive", "Interested", "Can we talk?")):
+            self.worker.process_replies(self.apps.copy(), notify=False)
+        row = self.tracker.add.call_args.args[0][0]
+        self.assertEqual(row[5], "positive")
+        self.assertTrue(row[3].startswith("incoming:"))
+        self.worker.controls.save_draft.assert_called_once()
+
+    def test_live_reply_requires_matching_approval_and_sender(self):
+        from mail_worker import _reply_key
+        parent = email_at("<reply@id>", NOW, author=APP.contact)
+        self.apps[APP.id] = replace(APP, status="replied")
+        revision = _reply_key(parent)
+        self.tracker.events[revision] = Event(2, "handled", NOW)
+        self.gmail.scan.return_value = [parent]
+        self.worker.settings = replace(SETTINGS, live=True)
+        self.worker.controls = Mock()
+        controls = self.worker.controls
+        controls.has_stop.return_value = False
+        controls.drafts.return_value = {APP.id: Draft(APP.id, revision, "Summary", "Draft")}
+        controls.commands.return_value = [Command("a", "send live reply", APP.id, revision, "Approved", "owner")]
+        with patch("mail_worker.send_followup") as send:
+            self.worker.deliver_approvals(test_only=True)
+            send.assert_not_called()
+            self.worker.deliver_approvals()
+            self.worker.deliver_approvals()
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[4:], (parent.id, "Approved"))
+
     def test_monitor_prepares_reply_without_sending_mail(self):
         self.worker.controls = Mock()
         self.gmail.scan.return_value = [email_at("<new@id>", NOW, author=APP.contact)]

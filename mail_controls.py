@@ -6,7 +6,7 @@ from mail_backlog import BACKLOG_HEADERS, Backlog
 from mail_tracker import TRACKER_HEADERS, _tab, read_applications
 
 STOP_ACTIONS = {"hold": "hold", "called": "called", "not a job": "not a job"}
-REPLY_STATUSES = {"replied", "interview"}
+REPLY_STATUSES = {"replied", "interview", "positive"}
 FOLLOWUP_ACTION = "send followup"
 COMMAND_HEADERS = ("ID", "Action", "Application ID", "Revision", "Text", "Approved by", "State", "Result")
 DRAFT_HEADERS = ("Application ID", "Revision", "Summary", "Draft")

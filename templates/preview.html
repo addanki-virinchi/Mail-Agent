@@ -6,7 +6,10 @@
   <h1>Review approval</h1>
   <h2>{{ label }}</h2>
   <p class="muted">{{ application.role }} · {{ application.contact }}</p>
-  {% if action == 'send reply' %}
+  {% if action == 'send live reply' %}
+    <p class="notice">Live reply to {{ application.contact }}</p>
+    <div class="message-preview">{{ text }}</div>
+  {% elif action == 'send reply' %}
     <p class="notice">Test recipient: {{ recipient or 'notification address configured in GitHub Actions' }}</p>
     <div class="message-preview">{{ text }}</div>
   {% endif %}

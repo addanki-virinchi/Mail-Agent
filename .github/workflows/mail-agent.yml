@@ -90,6 +90,7 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           MAIL_AGENT_WEB_URL: ${{ vars.MAIL_AGENT_WEB_URL }}
           MAIL_SEND_MODE: ${{ vars.MAIL_SEND_MODE }}
+          MAIL_AUTO_FOLLOWUPS: ${{ vars.MAIL_AUTO_FOLLOWUPS }}
         run: |
           if [ "$CHECK" = "scan" ] || { [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$FULL_WORKER_ENABLED" != "true" ]; }; then
             if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$RECOVER_TEST_APPROVALS" = "true" ]; then

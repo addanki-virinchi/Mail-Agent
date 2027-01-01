@@ -124,28 +124,31 @@ class WebAppTests(unittest.TestCase):
         second = replace(first, id="<second@id>", contact="jobs@other.example")
         self.store.applications.return_value = {app.id: app for app in (first, second)}
         self.sign_in()
-        with patch("contextual_drafts.generate_text", return_value="Can we talk?"):
+        with patch("web_app._originals", return_value={first.id: "First message"}), patch("contextual_drafts.generate_text", return_value="Can we talk?"):
             response, _ = self.preview("follow up")
         self.assertIn(first.contact.encode(), response.data)
         self.assertNotIn(second.contact.encode(), response.data)
         self.assertIn(b'value="0:0" checked', response.data)
 
-    def test_bulk_followups_share_a_draft_per_subject_and_require_selection(self):
+    def test_bulk_followups_personalize_same_subject_and_require_selection(self):
         first = replace(APP, status="waiting", next_date="2000-01-01")
         second = replace(first, id="<second@id>", contact="jobs@other.example")
         self.store.applications.return_value = {app.id: app for app in (first, second)}
         self.sign_in()
-        with patch("contextual_drafts.generate_text", return_value="Please call me on 12345.") as model, \
+        with patch("web_app._originals", return_value={first.id: "First email", second.id: "Second email"}), \
+                patch("contextual_drafts.generate_text", return_value="Please call me on 12345.") as model, \
                 patch("web_app._dispatch_worker", return_value=False), \
                 patch.dict("os.environ", {"MAIL_SEND_MODE": ""}):
-            response, token = self.preview("follow up and ask them to call me on 12345", selected="")
-            model.assert_called_once()
+            response, token = self.preview("follow up with everyone due and ask them to call me on 12345", selected="")
+            self.assertEqual(model.call_count, 2)
+            self.assertIn("First email", model.call_args_list[0].args[0])
+            self.assertIn("Second email", model.call_args_list[1].args[0])
             self.assertIn(b"jobs@other.example", response.data)
             self.assertNotIn(b'value="0:0" checked', response.data)
             self.assertNotIn(b'value="0:1" checked', response.data)
             self.store.enqueue.assert_not_called()
             self.client.post("/approve-followups", data={
-                "csrf": "test-csrf", "token": token, "send": "0:1", "text-0": "Edited text",
+                "csrf": "test-csrf", "token": token, "send": "1:0", "text-1": "Edited text",
             })
         command, = self.store.enqueue.call_args.args
         self.assertEqual(
@@ -164,6 +167,23 @@ class WebAppTests(unittest.TestCase):
             self.assertTrue(_dispatch_worker())
         self.assertTrue(post.call_args.args[0].endswith("/actions/workflows/mail-agent.yml/dispatches"))
         self.assertEqual(post.call_args.kwargs["json"], {"ref": "main", "inputs": {"check": "approvals"}})
+
+    def test_chat_filters_and_pause_do_not_send(self):
+        self.sign_in()
+        response, _ = self.preview("Show me all positive responses", selected="")
+        self.assertIn("view=positive", response.location)
+        response, token = self.preview("I spoke to this recruiter. Stop following up.")
+        self.assertTrue(token)
+        self.assertIn(b"Hold follow-ups", response.data)
+        self.store.enqueue.assert_not_called()
+
+    def test_reply_approval_cannot_switch_to_live_after_test_preview(self):
+        self.sign_in()
+        with patch.dict("os.environ", {"MAIL_SEND_MODE": "test"}):
+            _, token = self.preview("review draft")
+        with patch.dict("os.environ", {"MAIL_SEND_MODE": "live"}), patch("web_app._dispatch_worker"):
+            self.client.post("/approve", data={"csrf": "test-csrf", "token": token})
+        self.assertEqual(self.store.enqueue.call_args.args[0].action, "send reply")
 
 
 if __name__ == "__main__":

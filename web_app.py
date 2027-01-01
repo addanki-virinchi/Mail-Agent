@@ -1,6 +1,9 @@
 """Render-hosted review interface for the Mail-Agent worker."""
 
 import hmac
+import imaplib
+import json
+import ssl
 import os
 import re
 import secrets
@@ -18,8 +21,8 @@ from google.auth.exceptions import GoogleAuthError
 from itsdangerous import BadData, URLSafeTimedSerializer
 
 from contextual_drafts import draft_requested
-from gmail_mailbox import reply_subject
-from mail_backlog import business_days_after, contact_addresses, subject_key
+from gmail_mailbox import Gmail, reply_subject, required_env
+from mail_backlog import business_days_after, contact_addresses
 from mail_controls import Command, Controls, FOLLOWUP_ACTION, REPLY_STATUSES, STOP_ACTIONS
 from mail_tracker import DEFAULT_TRACKER_TAB, open_book
 from model_client import ModelError, generate_text
@@ -30,12 +33,12 @@ STOP_PATTERN = re.compile(
     r"^(hold|pause|called|not a job|don['’]t follow up|do not follow up)(?:\s+(.+))?$",
     re.IGNORECASE,
 )
-REWRITE_PATTERN = re.compile(r"^(rewrite|make|shorten|edit|change|rephrase|add|remove|use)\b", re.IGNORECASE)
 ACTION_LABELS = {
     "hold": "Hold follow-ups",
     "called": "Mark as called",
     "not a job": "Mark as not a job",
     "send reply": "Send approved reply to test inbox",
+    "send live reply": "Send approved reply to original sender",
     FOLLOWUP_ACTION: "Send follow-up",
 }
 MAX_DRAFT_GROUPS = 10
@@ -157,38 +160,37 @@ def _is_due(app, today) -> bool:
     return (due or business_days_after(app.sent.date(), 2)) <= today
 
 
-def _followup_groups(applications, selected) -> list[list]:
-    """Use the selected application, or group due applications for bulk review."""
-    if selected is not None:
-        return [[selected]] if _waiting(selected) and _followups_sent(selected) < 2 else []
-    today = datetime.now(timezone.utc).date()
-    groups = {}
-    for app in sorted(applications.values(), key=lambda item: item.sent, reverse=True):
-        if not _waiting(app) or _followups_sent(app) >= 2:
-            continue
-        if not _is_due(app, today):
-            continue
-        key = subject_key(app.role)
-        groups.setdefault(key, {}).setdefault(frozenset(contact_addresses(app)), app)
-    return [list(members.values()) for members in groups.values()]
+def _originals(items):
+    try:
+        with imaplib.IMAP4_SSL("imap.gmail.com", 993, ssl_context=ssl.create_default_context(),
+                              timeout=20) as connection:
+            connection.login(required_env("GMAIL_ADDRESS"), required_env("GMAIL_APP_PASSWORD").replace(" ", ""))
+            gmail = Gmail(connection)
+            return {item.id: gmail.original(item.id) for item in items}
+    except (OSError, RuntimeError, imaplib.IMAP4.error) as exc:
+        raise ValueError("Could not read the original message. Check dashboard Gmail access.") from exc
 
 
 def _draft_followups(applications, selected, instruction: str) -> list[dict]:
-    groups = _followup_groups(applications, selected)
-    if not groups:
+    today = datetime.now(timezone.utc).date()
+    candidates = [selected] if selected else sorted(applications.values(), key=lambda item: item.sent)
+    items = [item for item in candidates if _waiting(item) and _followups_sent(item) < 2
+             and (selected or _is_due(item, today))][:MAX_DRAFT_GROUPS]
+    if not items:
         raise ValueError(
             "This application has already had two follow-ups." if selected
             else "No waiting applications are due. Select one to follow up early."
         )
     rules = (ROOT / "instructions.md").read_text(encoding="utf-8")
     profile = (ROOT / "profile.md").read_text(encoding="utf-8")
+    originals = _originals(items)
     return [
         {
-            "subject": reply_subject(members[0].role),
-            "apps": members,
-            "text": draft_requested(members[0].role, instruction, rules, profile),
+            "subject": reply_subject(item.role),
+            "apps": [item],
+            "text": draft_requested(item.role, instruction, rules, profile, originals[item.id]),
         }
-        for members in groups[:MAX_DRAFT_GROUPS]
+        for item in items
     ]
 
 
@@ -219,8 +221,6 @@ def _plan(controls, selected_id: str, instruction: str, edited_text: str | None)
     if not text or len(text) > 4000:
         raise ValueError("Enter a draft between 1 and 4,000 characters.")
     if instruction and instruction.casefold() not in {"review draft", "send reply"}:
-        if not REWRITE_PATTERN.match(instruction):
-            raise ValueError("Try a rewrite request such as “make it shorter,” or choose a follow-up action.")
         rules = (ROOT / "instructions.md").read_text(encoding="utf-8")
         profile = (ROOT / "profile.md").read_text(encoding="utf-8")
         text = generate_text(
@@ -232,7 +232,10 @@ def _plan(controls, selected_id: str, instruction: str, edited_text: str | None)
         ).strip()
         if not text or len(text) > 4000:
             raise ModelError("The revised draft is empty or too long.")
-    return app, "send reply", draft.revision, text
+    live = _live() and draft.revision.startswith("reply:")
+    if live and len(contact_addresses(app)) != 1:
+        raise ValueError("Review this multi-recipient conversation in Gmail.")
+    return app, "send live reply" if live else "send reply", draft.revision, text
 
 
 def create_app(test_config=None) -> Flask:
@@ -314,28 +317,40 @@ def create_app(test_config=None) -> Flask:
         applications = sorted(store.applications().values(), key=lambda item: item.sent, reverse=True)
         selected = next((item for item in applications if item.id == request.args.get("application")), None)
         names = {item.id: f"{item.role} · {item.contact}" for item in applications}
+        history = store.commands()
         commands = [
-            command for command in reversed(store.commands())
+            command for command in reversed(history)
             if selected is None or command.application_id == selected.id
         ][:12]
         backlog = store.backlog()
         pending = set(backlog.pending_ids) if backlog else set()
         today = backlog.today if backlog else datetime.now(timezone.utc).date()
         due = [item for item in applications if _waiting(item) and item.id not in pending
-               and _followups_sent(item) == 0 and _is_due(item, today)
+               and _followups_sent(item) < 2 and _is_due(item, today)
                and (not backlog or item.sent.date() >= backlog.start)]
         replies = [item for item in applications if item.id in pending or
                    item.status.strip().casefold() in REPLY_STATUSES | {"needs review", "bounced", "rejected"}]
         view = request.args.get("view", "due")
-        views = {"due": due, "replies": replies, "all": applications}
+        drafts = store.drafts()
+        delivered = {(cmd.application_id, cmd.revision) for cmd in history
+                     if cmd.state in {"queued", "done"} and cmd.action == ("send live reply" if _live() else "send reply")}
+        ready = [item for item in replies if item.id not in pending and item.id in drafts
+                 and item.status in REPLY_STATUSES and drafts[item.id].text
+                 and (item.id, drafts[item.id].revision) not in delivered]
+        sent_ids = {cmd.application_id for cmd in history if cmd.state == "done" and cmd.action.startswith("send ")}
+        views = {"due": due, "replies": replies, "all": applications, "drafts": ready,
+                 "paused": [item for item in applications if item.status in STOP_ACTIONS.values()],
+                 "sent": [item for item in applications if item.id in sent_ids or _followups_sent(item)],
+                 "positive": [item for item in replies if item.status in {"positive","interview"}], "chat": []}
         if view not in views:
             view = "due"
         query = request.args.get("q", "").strip().casefold()
         results = [item for item in views[view] if query in f"{item.role} {item.contact} {item.company}".casefold()]
-        draft = store.drafts().get(selected.id) if selected else None
+        draft = drafts.get(selected.id) if selected else None
         return render_template(
             "dashboard.html", applications=results, selected=selected, draft=draft,
             view=view, query=query, due_count=len(due), reply_count=len(replies), pending=pending,
+            draft_count=len(ready),
             can_reply=selected and selected.status.strip().casefold() in REPLY_STATUSES,
             commands=commands, labels=ACTION_LABELS, csrf=_csrf(),
             owner=OWNER, recipient=os.environ.get("NOTIFICATION_EMAIL", ""),
@@ -358,12 +373,36 @@ def create_app(test_config=None) -> Flask:
             applications = store.applications()
             if selected and selected not in applications:
                 raise ValueError("The selected application is no longer in the tracker.")
+            if re.search(r"\b(show|list|find)\b.*\b(positive|interviews?)\b", instruction, re.I):
+                return redirect(url_for("dashboard", view="positive"))
+            if re.search(r"\b(stop|pause) (following up|follow-ups?)\b", instruction, re.I):
+                instruction = "hold"
+            elif selected and re.search(r"\b(spoke (to|with)|called them)\b", instruction, re.I):
+                instruction = "called"
+            elif not selected and re.search(r"\b(show|list|find)\b", instruction, re.I):
+                for term, folder in (("draft", "drafts"), ("paused", "paused"), ("sent", "sent"),
+                                     ("repl", "replies"), ("follow", "due")):
+                    if term in instruction.casefold():
+                        return redirect(url_for("dashboard", view=folder))
+                raise ValueError("Try “Show drafts” or “Show positive replies”.")
+            elif not selected and not STOP_PATTERN.fullmatch(instruction) and not re.search(
+                r"\b(everyone|all|due|last week)\b", instruction, re.I
+            ):
+                raise ValueError("Select one email, or say “Follow up with everyone due”.")
             if edited is None and _wants_followups(applications, selected, instruction):
                 backlog = store.backlog()
                 pending = set(backlog.pending_ids) if backlog else set()
                 if selected in pending:
                     raise ValueError("A reply is waiting for review. Check it before following up.")
-                eligible = {key: item for key, item in applications.items() if key not in pending}
+                eligible = {key: item for key, item in applications.items() if key not in pending
+                            and (not backlog or item.sent.date() >= backlog.start)}
+                if not selected and re.search(r"\blast week\b", instruction, re.I):
+                    today = datetime.now(timezone.utc).date()
+                    monday = today - timedelta(days=today.weekday())
+                    eligible = {key: item for key, item in eligible.items()
+                                if monday - timedelta(days=7) <= item.sent.date() < monday}
+                if not selected and len(eligible) > MAX_DRAFT_GROUPS:
+                    flash("Review up to 10 due emails per batch. Select individual emails for other drafts.")
                 groups = _draft_followups(eligible, applications.get(selected), instruction)
                 token = followup_signer.dumps({
                     "id": secrets.token_urlsafe(18), "live": _live(),
@@ -401,7 +440,9 @@ def create_app(test_config=None) -> Flask:
         current = store.applications().get(command.application_id)
         if current is None:
             abort(409, "This application is no longer in the tracker.")
-        if command.action == "send reply":
+        if command.action in {"send reply", "send live reply"}:
+            if command.action == "send live reply" and not _live():
+                abort(409, "Live sending is disabled.")
             latest = store.drafts().get(command.application_id)
             if (not latest or latest.revision != command.revision or not latest.text
                     or current.status.strip().casefold() not in REPLY_STATUSES
