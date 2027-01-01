@@ -25,7 +25,7 @@ from mail_backlog import (
     manual_events, manual_followup_root, month_backlog,
 )
 from mail_controls import Controls, Draft, FOLLOWUP_ACTION, REPLY_STATUSES, STOP_ACTIONS
-from mail_tracker import Application, Tracker
+from mail_tracker import DEFAULT_TRACKER_TAB, Application, Tracker
 from model_client import ModelError, generate_text
 
 logger = logging.getLogger(__name__)
@@ -81,7 +81,7 @@ class Settings:
             sender, recipient, required_env("GMAIL_APP_PASSWORD").replace(" ", ""),
             start_date, zone, "" if dry_run else required_env("TRACKER_SHEET_ID"),
             "" if dry_run else required_env("GOOGLE_SERVICE_ACCOUNT_JSON"),
-            os.environ.get("MAIL_TRACKER_TAB", "").strip() or "Mail Agent Test",
+            os.environ.get("MAIL_TRACKER_TAB", "").strip() or DEFAULT_TRACKER_TAB,
             os.environ.get("MAIL_SEND_MODE", "").strip().casefold() == "live",
         )
 
@@ -303,6 +303,8 @@ class Worker:
                 bounce_ids, contacts = self.bounces[mail.uid]
                 ids.update(bounce_ids)
             matches = _reply_matches(mail, apps, ids, contacts)
+            if not ids.intersection(apps):
+                matches = [app for app in matches if contacts.intersection(contact_addresses(app))]
             if matches:
                 yield key, mail, matches
 
@@ -349,16 +351,15 @@ class Worker:
             logger.info("Sample send skipped because it was already attempted or the daily cap was reached.")
         return len(selected)
 
-    def process_replies(self, apps: dict[str, Application]):
+    def process_replies(self, apps: dict[str, Application], *, notify=True):
         for index, (key, mail, matches) in enumerate(self.pending_replies(apps)):
-            if index >= MAX_REPLY_NOTICES or _emails_used(self.tracker, self.now()) >= DAILY_EMAIL_LIMIT:
+            if index >= MAX_REPLY_NOTICES or (notify and _emails_used(self.tracker, self.now()) >= DAILY_EMAIL_LIMIT):
                 break
             context = "\n".join(f"- {app.role} ({app.contact})" for app in matches)
             latest = self.tracker.applications()
             already_stopped = any(
                 app.id in latest and (
-                    latest[app.id].status.strip().casefold() != "waiting"
-                    or self.followup_state(latest[app.id])[0] >= 2
+                    latest[app.id].status.strip().casefold() in {"hold", "called", "not a job"}
                 )
                 for app in matches
             )
@@ -389,7 +390,7 @@ class Worker:
             for app in matches:
                 fresh = self.tracker.applications().get(app.id)
                 if fresh:
-                    if fresh.status.strip().casefold() == "follow-ups complete":
+                    if fresh.status.strip().casefold() in {"follow-ups complete", "replied", "interview", "needs review"}:
                         self.tracker.set_status(fresh, status)
                     else:
                         self.tracker.stop(fresh, status)
@@ -398,19 +399,29 @@ class Worker:
             body = f"{title}\n\nApplications:\n{context}\n\nEmail subject: {mail.subject}\n\n{summary}"
             if draft and status in {"replied", "interview"}:
                 body += f"\n\nDraft for your review:\n{draft}"
-            self.notify(key, title, body)
+            if notify:
+                self.notify(key, title, body)
+            else:
+                self.tracker.record(key, "handled", self.now())
 
-    def followup_state(self, app: Application) -> tuple[int, date | None]:
+    def followup_state(self, app: Application, *, preview=False) -> tuple[int, date | None]:
         activity = [stamp for stamp, _ in self.observed.get(_hash(app.id), [])]
         sent = min(2, len(activity))
         due = business_days_after(app.sent.astimezone(self.settings.timezone).date(), 2)
         for number in (1, 2):
-            event = self.tracker.events.get(f"followup:{_hash(app.id)}:{number}")
-            if event and event.state == "reserved":
+            suffix = f"{_hash(app.id)}:{number}"
+            actual = self.tracker.events.get(f"sent-followup:{suffix}")
+            legacy = self.tracker.events.get(f"followup:{suffix}")
+            # Old events could be previews or live sends. Sent mail provides the real count.
+            if any(event and event.state == "reserved" for event in (actual, legacy)):
                 return sent, None
-            if event and event.state == "sent":
-                sent = max(sent, number)
-                activity.append(event.time)
+            events = [actual]
+            if preview:
+                events.extend((legacy, self.tracker.events.get(f"followup-preview:{suffix}")))
+            for event in events:
+                if event and event.state == "sent":
+                    sent = max(sent, number)
+                    activity.append(event.time)
         if activity:
             due = business_days_after(max(activity).astimezone(self.settings.timezone).date(), 5)
         return sent, due if sent < 2 and app.status.strip().casefold() == "waiting" else None
@@ -421,6 +432,8 @@ class Worker:
         for app in apps.values():
             count, due = self.followup_state(app)
             self.tracker.show_timing(app, count, due.isoformat() if due is not None else "")
+            if not self.settings.live:
+                count, due = self.followup_state(app, preview=True)
             if due is not None and due <= now.date():
                 due_apps.append((app, count + 1))
         if not due_apps or now.weekday() >= 5 or now.hour < 8:
@@ -449,7 +462,7 @@ class Worker:
                 continue
             if _emails_used(self.tracker, self.now()) >= DAILY_EMAIL_LIMIT:
                 break
-            key = f"followup:{_hash(app.id)}:{number}"
+            key = f"followup-preview:{_hash(app.id)}:{number}"
             if key in self.tracker.events:
                 continue
             previews += 1
@@ -461,17 +474,10 @@ class Worker:
                 f"Original subject: {app.role}\nOriginal contact: {app.contact}\n\n"
                 + draft
             )
-            sent = self.notify(
+            self.notify(
                 key, f"Follow-up {number} preview", body,
                 guard=lambda app_id=app.id: self.can_send_followup(app_id),
             )
-            if sent:
-                fresh = self.tracker.applications().get(app.id)
-                if fresh:
-                    count, due = self.followup_state(fresh)
-                    self.tracker.show_timing(fresh, count, due.isoformat() if due else "")
-                    if count == 2:
-                        self.tracker.stop(fresh, "follow-ups complete")
 
     def can_send_followup(self, app_id: str) -> bool:
         apps = self.tracker.applications()
@@ -559,11 +565,23 @@ class Worker:
 
     def report_backlog(self, *, notify=True):
         apps = self.tracker.applications()
+        if not notify:
+            updates = []
+            for app in apps.values():
+                if app.status.strip().casefold() != "waiting":
+                    continue
+                count, due = self.followup_state(app)
+                timing = [str(count), due.isoformat() if due else ""]
+                if timing != [app.followups, app.next_date]:
+                    updates.append({"range": f"G{app.row}:H{app.row}", "values": [timing]})
+            if updates:
+                self.tracker.apps.batch_update(updates, raw=True)
         unresolved = {app.id for _, _, matches in self.pending_replies(apps) for app in matches}
         now = self.now()
-        report = month_backlog(apps, self.observed, unresolved, now, _emails_used(self.tracker, now))
+        report = month_backlog(apps, self.observed, unresolved, now, _emails_used(self.tracker, now),
+                               self.settings.start_date)
         self.controls.save_backlog(report)
-        key = f"backlog:{report.start.isoformat()}"
+        key = f"backlog:{now.date().replace(day=1).isoformat()}"
         if notify and key not in self.tracker.events:
             body = (
                 f"Sent mail reviewed from {report.start} through {report.today}.\n\n"
@@ -590,15 +608,16 @@ class Worker:
         self.start_date = min(today.replace(day=1), self.settings.start_date or today, oldest)
         self.since = self.start_date - timedelta(days=1)
 
-    def queued_followups(self):
+    def queued_followups(self, *, test_only=False):
         return [
             command for command in self.controls.commands()
             if command.state == "queued" and command.action == FOLLOWUP_ACTION
+            and (not test_only or command.revision.startswith("test:"))
         ]
 
-    def deliver_followups(self):
+    def deliver_followups(self, *, test_only=False):
         """Send approved follow-ups. The revision holds "live:<number>" or "test:<number>"."""
-        for command in self.queued_followups():
+        for command in self.queued_followups(test_only=test_only):
             if _emails_used(self.tracker, self.now()) >= DAILY_EMAIL_LIMIT:
                 break
             mode, _, number = command.revision.partition(":")
@@ -611,17 +630,27 @@ class Worker:
                 continue
             number = int(number)
             key = (
-                f"followup:{_hash(app.id)}:{number}" if mode == "live"
+                f"sent-followup:{_hash(app.id)}:{number}" if mode == "live"
                 else f"test-followup:{_hash(command.id)}"
             )
             event = self.tracker.events.get(key)
+            if event and event.state == "sent":
+                result = "Sent to the test inbox." if mode == "test" else "Sent to the original contacts."
+                self.controls.finish(command, "done", result)
+                continue
             if event and event.state == "reserved":
                 self.controls.finish(command, "review", "Delivery is uncertain. Check Gmail Sent.")
                 continue
-            sent_count = self.followup_state(app)[0]
-            self.tracker.show_timing(app, sent_count, app.next_date)
-            if (event and event.state == "sent") or sent_count >= number:
+            sent_count, due = self.followup_state(app)
+            if due is None and app.status.strip().casefold() == "waiting" and sent_count < 2:
+                self.controls.finish(command, "review", "An earlier send needs review. Check Gmail Sent.")
+                continue
+            self.tracker.show_timing(app, sent_count, due.isoformat() if due else "")
+            if sent_count >= number:
                 self.controls.finish(command, "skipped", "This follow-up number was already sent.")
+                continue
+            if number != sent_count + 1:
+                self.controls.finish(command, "skipped", "Follow-up timing changed. Create a new preview.")
                 continue
             recipients = sorted(contact_addresses(app))
             if mode == "live":
@@ -654,14 +683,14 @@ class Worker:
                     self.tracker.stop(fresh, "follow-ups complete")
             logger.info("Delivered one approved follow-up.")
 
-    def run_approvals(self):
+    def run_approvals(self, *, test_only=False):
         self.configure_scan_window()
         self.apply_stops()
-        if self.queued_followups():
+        if self.queued_followups(test_only=test_only):
             # Reads Sent mail so manual follow-ups are counted before sending another.
             self.import_applications()
         self.deliver_approvals()
-        self.deliver_followups()
+        self.deliver_followups(test_only=test_only)
 
     def run(self):
         self.configure_scan_window()
@@ -695,7 +724,9 @@ def main(argv=None) -> int:
     mode.add_argument("--sample", action="store_true", help="Read up to three sample messages and send one test report.")
     mode.add_argument("--prepare-approval-test", action="store_true", help="Add a synthetic reply draft for dashboard testing.")
     mode.add_argument("--scan", action="store_true", help="Refresh the dashboard without sending email.")
+    mode.add_argument("--monitor", action="store_true", help="Scan and prepare reply drafts without sending email.")
     mode.add_argument("--approvals", action="store_true", help="Process approved dashboard commands only.")
+    mode.add_argument("--recover-approvals", action="store_true", help="Process queued actions and test sends only.")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     logger.setLevel(logging.INFO)
@@ -750,13 +781,15 @@ def main(argv=None) -> int:
                 return 0
             controls = Controls(tracker.book, settings.tab)
             worker = Worker(settings, mailbox, tracker, controls)
-            if args.scan:
+            if args.scan or args.monitor:
                 worker.configure_scan_window()
                 worker.import_applications()
+                if args.monitor:
+                    worker.process_replies(tracker.applications(), notify=False)
                 report = worker.report_backlog(notify=False)
                 logger.info("Dashboard refreshed: %d due and %d waiting.", len(report.due), len(report.waiting))
-            elif args.approvals:
-                worker.run_approvals()
+            elif args.approvals or args.recover_approvals:
+                worker.run_approvals(test_only=args.recover_approvals)
             else:
                 worker.run()
     except (OSError, imaplib.IMAP4.error, gspread.exceptions.GSpreadException, ValueError, RuntimeError) as exc:

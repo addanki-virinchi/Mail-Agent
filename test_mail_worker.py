@@ -1,4 +1,5 @@
 import os
+import smtplib
 import unittest
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -7,7 +8,7 @@ from email.parser import BytesParser
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
-from gmail_mailbox import Gmail, Mail, send_test_email
+from gmail_mailbox import Gmail, Mail, send_followup, send_test_email
 from mail_backlog import DAILY_EMAIL_LIMIT, month_backlog
 from mail_controls import Command, Draft
 from mail_tracker import EVENT_HEADERS, TRACKER_HEADERS, Application, Event, Tracker
@@ -32,6 +33,23 @@ def email_at(mid, stamp, *, author, to=SETTINGS.sender, other=""):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_monitor_prepares_reply_without_sending_mail(self):
+        self.worker.controls = Mock()
+        self.gmail.scan.return_value = [email_at("<new@id>", NOW, author=APP.contact)]
+        with patch("mail_worker._classify", return_value=("interview", "Asked about availability", "What time?")), patch("mail_worker.send_test_email") as send:
+            self.worker.process_replies(self.apps.copy(), notify=False)
+        send.assert_not_called()
+        self.assertEqual(self.worker.controls.save_draft.call_args.args[0].text, "What time?")
+        self.assertEqual(self.apps[APP.id].status, "interview")
+
+    def test_january_keeps_december_threads_and_pending_replies(self):
+        january = NOW.replace(year=2027, month=1, day=1)
+        other = replace(APP, id="<second@id>", contact="second@example.invalid")
+        report = month_backlog({**self.apps, other.id: other}, {}, {other.id}, january, 0, date(2026, 12, 1))
+        self.assertEqual(report.due, (APP.contact,))
+        self.assertEqual(report.pending_ids, (other.id,))
+        self.assertEqual(type(report).from_rows(report.rows()), report)
+
     def setUp(self):
         self.gmail = Mock()
         self.gmail.scan.return_value = [email_at(APP.id, APPLIED, author=SETTINGS.sender, to=APP.contact)]
@@ -66,14 +84,15 @@ class WorkerTests(unittest.TestCase):
             self.worker.preview_due_followups(self.apps)
             self.worker.preview_due_followups(self.apps)
             self.assertEqual(send.call_count, 2)
-            self.assertEqual(self.worker.followup_state(APP), (1, date(2027, 1, 5)))
+            self.assertEqual(self.worker.followup_state(APP, preview=True), (1, date(2027, 1, 5)))
             self.worker.now.return_value = NOW.replace(year=2027, month=1, day=5, hour=8)
             self.worker.preview_due_followups(self.apps)
             self.worker.now.return_value = self.worker.now.return_value.replace(hour=10)
             self.worker.preview_due_followups(self.apps)
             self.assertEqual(send.call_count, 4)
-            self.assertEqual(self.worker.followup_state(APP), (2, None))
-            self.assertEqual(self.apps[APP.id].status, "follow-ups complete")
+            self.assertEqual(self.worker.followup_state(APP, preview=True), (2, None))
+            self.assertEqual(self.worker.followup_state(APP), (0, NOW.date()))
+            self.assertEqual(self.apps[APP.id].status, "waiting")
             self.assertTrue(all(call.args[2] == SETTINGS.recipient for call in send.call_args_list))
 
     def test_sent_import_skips_worker_notifications_and_deduplicates(self):
@@ -125,7 +144,7 @@ class WorkerTests(unittest.TestCase):
             self.apps[APP.id] = replace(APP, status="hold")
             self.worker.preview_due_followups({APP.id: APP})
         send.assert_not_called()
-        self.assertEqual(self.tracker.events[f"followup:{_hash(APP.id)}:1"].state, "cancelled")
+        self.assertEqual(self.tracker.events[f"followup-preview:{_hash(APP.id)}:1"].state, "cancelled")
 
     def test_uncertain_delivery_is_not_retried(self):
         with patch("mail_worker.send_test_email", side_effect=OSError) as send:
@@ -206,12 +225,22 @@ class WorkerTests(unittest.TestCase):
 
     def test_smtp_uses_only_notification_address(self):
         with patch("gmail_mailbox.smtplib.SMTP_SSL") as smtp:
+            smtp.return_value.__enter__.return_value.send_message.return_value = {}
             send_test_email(SETTINGS.sender, SETTINGS.password, SETTINGS.recipient, "Test", APP.contact)
         mail, sender, recipients = smtp.return_value.__enter__.return_value.send_message.call_args.args
         self.assertEqual(sender, SETTINGS.sender)
         self.assertEqual(recipients, [SETTINGS.recipient])
         self.assertEqual(str(mail["To"]), SETTINGS.recipient)
         self.assertEqual(mail["X-Mail-Agent"], "test")
+
+    def test_smtp_reports_a_refused_recipient(self):
+        recipients = [APP.contact, "refused@example.invalid"]
+        with patch("gmail_mailbox.smtplib.SMTP_SSL") as smtp:
+            smtp.return_value.__enter__.return_value.send_message.return_value = {
+                recipients[1]: (550, b"rejected")
+            }
+            with self.assertRaises(smtplib.SMTPRecipientsRefused):
+                send_followup(SETTINGS.sender, SETTINGS.password, recipients, APP.role, APP.id, "Draft")
 
     def test_worker_applies_stop_then_skips_approved_reply(self):
         self.apps[APP.id] = replace(APP, status="replied")
@@ -252,6 +281,7 @@ class WorkerTests(unittest.TestCase):
         self.worker = Worker(replace(SETTINGS, live=live), self.gmail, self.tracker, controls)
         self.worker.now = Mock(return_value=NOW)
         with patch("gmail_mailbox.smtplib.SMTP_SSL") as smtp:
+            smtp.return_value.__enter__.return_value.send_message.return_value = {}
             self.worker.run_approvals()
         return controls, smtp.return_value.__enter__.return_value.send_message
 
@@ -264,7 +294,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNone(message["X-Mail-Agent"])
         self.assertEqual(message.get_content().strip(), "Approved text")
         self.assertEqual(controls.finish.call_args.args[1], "done")
-        self.assertEqual(self.tracker.events[f"followup:{_hash(APP.id)}:1"].state, "sent")
+        self.assertEqual(self.tracker.events[f"sent-followup:{_hash(APP.id)}:1"].state, "sent")
 
     def test_live_approval_is_not_sent_by_a_test_mode_worker(self):
         controls, send = self.queue_followup("live:1", False)
@@ -274,7 +304,27 @@ class WorkerTests(unittest.TestCase):
     def test_test_followup_goes_to_the_notification_inbox_only(self):
         _, send = self.queue_followup("test:1", True)
         self.assertEqual(send.call_args.args[2], [SETTINGS.recipient])
-        self.assertNotIn(f"followup:{_hash(APP.id)}:1", self.tracker.events)
+        self.assertNotIn(f"sent-followup:{_hash(APP.id)}:1", self.tracker.events)
+
+    def test_legacy_preview_history_does_not_count_as_a_real_send(self):
+        self.tracker.events[f"followup:{_hash(APP.id)}:1"] = Event(2, "sent", NOW)
+        self.assertEqual(self.worker.followup_state(APP, preview=True)[0], 1)
+        self.assertEqual(self.worker.followup_state(APP)[0], 0)
+
+    def test_recovery_processes_test_followup_and_leaves_live_command_queued(self):
+        controls = Mock()
+        live = Command("a", "send followup", APP.id, "live:1", "Live text", "owner")
+        approved = replace(live, id="b", revision="test:1", text="Approved test text")
+        controls.commands.return_value = [live, approved]
+        controls.has_stop.return_value = False
+        self.worker.controls = controls
+        self.worker.settings = replace(SETTINGS, live=True)
+        with patch("mail_worker.send_test_email") as send, patch("mail_worker.send_followup") as live_send:
+            self.worker.run_approvals(test_only=True)
+        live_send.assert_not_called()
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[2], SETTINGS.recipient)
+        controls.finish.assert_called_once_with(approved, "done", "Sent to the test inbox, not to the recipient.")
 
     def test_import_counts_manual_followups_from_the_same_gmail_thread(self):
         initial = replace(email_at(APP.id, APPLIED, author=SETTINGS.sender, to=APP.contact), thread_id="42")

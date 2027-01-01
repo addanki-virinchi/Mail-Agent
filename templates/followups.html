@@ -9,6 +9,7 @@
   {% else %}
     <p class="notice">Test mode. Approved emails go to {{ recipient or 'the notification address configured in GitHub Actions' }}, not to the recipients.</p>
   {% endif %}
+  {% if not selected %}<p>Select each application you want to include.</p>{% endif %}
   <form method="post" action="{{ url_for('approve_followups') }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="token" value="{{ token }}">
@@ -17,7 +18,7 @@
       <fieldset class="draft-group">
         <h2>{{ group.subject }}</h2>
         {% for app in group.apps %}
-          <label class="recipient"><input type="checkbox" name="send" value="{{ index }}:{{ loop.index0 }}" checked> {{ app.contact }}</label>
+          <label class="recipient"><input type="checkbox" name="send" value="{{ index }}:{{ loop.index0 }}"{% if selected %} checked{% endif %}> {{ app.contact }}</label>
         {% endfor %}
         <label for="text-{{ index }}">Email</label>
         <textarea id="text-{{ index }}" name="text-{{ index }}" rows="9" maxlength="4000" required>{{ group.text }}</textarea>

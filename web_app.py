@@ -21,7 +21,7 @@ from contextual_drafts import draft_requested
 from gmail_mailbox import reply_subject
 from mail_backlog import business_days_after, contact_addresses, subject_key
 from mail_controls import Command, Controls, FOLLOWUP_ACTION, REPLY_STATUSES, STOP_ACTIONS
-from mail_tracker import open_book
+from mail_tracker import DEFAULT_TRACKER_TAB, open_book
 from model_client import ModelError, generate_text
 
 ROOT = Path(__file__).resolve().parent
@@ -49,7 +49,7 @@ def _controls() -> Controls:
     if "controls" not in g:
         credentials = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
         sheet_id = os.environ.get("TRACKER_SHEET_ID", "").strip()
-        tab = os.environ.get("MAIL_TRACKER_TAB", "").strip() or "Mail Agent Test"
+        tab = os.environ.get("MAIL_TRACKER_TAB", "").strip() or DEFAULT_TRACKER_TAB
         if not credentials or not sheet_id:
             raise SetupError("Set TRACKER_SHEET_ID and GOOGLE_SERVICE_ACCOUNT_JSON.")
         g.controls = Controls(open_book(credentials, sheet_id), tab)
@@ -158,17 +158,17 @@ def _is_due(app, today) -> bool:
 
 
 def _followup_groups(applications, selected) -> list[list]:
-    """Applications sharing a subject get one draft. Each recipient list gets it once."""
+    """Use the selected application, or group due applications for bulk review."""
+    if selected is not None:
+        return [[selected]] if _waiting(selected) and _followups_sent(selected) < 2 else []
     today = datetime.now(timezone.utc).date()
     groups = {}
     for app in sorted(applications.values(), key=lambda item: item.sent, reverse=True):
         if not _waiting(app) or _followups_sent(app) >= 2:
             continue
-        if selected is None and not _is_due(app, today):
+        if not _is_due(app, today):
             continue
         key = subject_key(app.role)
-        if selected is not None and key != subject_key(selected.role):
-            continue
         groups.setdefault(key, {}).setdefault(frozenset(contact_addresses(app)), app)
     return [list(members.values()) for members in groups.values()]
 
@@ -251,6 +251,7 @@ def create_app(test_config=None) -> Flask:
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         WEB_BASE_URL=base_url,
+        DEPLOYED_COMMIT=os.environ.get("RENDER_GIT_COMMIT", "")[:7],
         DASHBOARD_PASSWORD=os.environ.get("DASHBOARD_PASSWORD", ""),
     )
     if test_config:
@@ -264,7 +265,7 @@ def create_app(test_config=None) -> Flask:
         else:
             flash(
                 f"{message} Nothing has been sent yet: the worker could not be started from here. "
-                "Run the Mail-Agent workflow with check = approvals, or set GITHUB_ACTIONS_TOKEN."
+                "The approval can be picked up by scheduled recovery if enabled, or by an approvals run."
             )
 
     @app.after_request
@@ -317,12 +318,29 @@ def create_app(test_config=None) -> Flask:
             command for command in reversed(store.commands())
             if selected is None or command.application_id == selected.id
         ][:12]
-        draft = store.drafts().get(selected.id) if selected and selected.status.strip().casefold() in REPLY_STATUSES else None
+        backlog = store.backlog()
+        pending = set(backlog.pending_ids) if backlog else set()
+        today = backlog.today if backlog else datetime.now(timezone.utc).date()
+        due = [item for item in applications if _waiting(item) and item.id not in pending
+               and _followups_sent(item) == 0 and _is_due(item, today)
+               and (not backlog or item.sent.date() >= backlog.start)]
+        replies = [item for item in applications if item.id in pending or
+                   item.status.strip().casefold() in REPLY_STATUSES | {"needs review", "bounced", "rejected"}]
+        view = request.args.get("view", "due")
+        views = {"due": due, "replies": replies, "all": applications}
+        if view not in views:
+            view = "due"
+        query = request.args.get("q", "").strip().casefold()
+        results = [item for item in views[view] if query in f"{item.role} {item.contact} {item.company}".casefold()]
+        draft = store.drafts().get(selected.id) if selected else None
         return render_template(
-            "dashboard.html", applications=applications, selected=selected, draft=draft,
+            "dashboard.html", applications=results, selected=selected, draft=draft,
+            view=view, query=query, due_count=len(due), reply_count=len(replies), pending=pending,
+            can_reply=selected and selected.status.strip().casefold() in REPLY_STATUSES,
             commands=commands, labels=ACTION_LABELS, csrf=_csrf(),
             owner=OWNER, recipient=os.environ.get("NOTIFICATION_EMAIL", ""),
-            backlog=store.backlog(), live=_live(), names=names,
+            backlog=backlog, live=_live(), names=names,
+            deployed_commit=app.config["DEPLOYED_COMMIT"],
         )
 
     @app.post("/preview")
@@ -338,8 +356,15 @@ def create_app(test_config=None) -> Flask:
         try:
             store = _controls()
             applications = store.applications()
+            if selected and selected not in applications:
+                raise ValueError("The selected application is no longer in the tracker.")
             if edited is None and _wants_followups(applications, selected, instruction):
-                groups = _draft_followups(applications, applications.get(selected), instruction)
+                backlog = store.backlog()
+                pending = set(backlog.pending_ids) if backlog else set()
+                if selected in pending:
+                    raise ValueError("A reply is waiting for review. Check it before following up.")
+                eligible = {key: item for key, item in applications.items() if key not in pending}
+                groups = _draft_followups(eligible, applications.get(selected), instruction)
                 token = followup_signer.dumps({
                     "id": secrets.token_urlsafe(18), "live": _live(),
                     "groups": [[[item.id, _followups_sent(item) + 1] for item in group["apps"]] for group in groups],

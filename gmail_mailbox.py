@@ -199,4 +199,6 @@ def _deliver(sender: str, password: str, message: EmailMessage, recipients: list
         "smtp.gmail.com", 465, timeout=30, context=ssl.create_default_context()
     ) as smtp:
         smtp.login(sender, password)
-        smtp.send_message(message, sender, recipients)
+        refused = smtp.send_message(message, sender, recipients)
+        if refused:
+            raise smtplib.SMTPRecipientsRefused(refused)

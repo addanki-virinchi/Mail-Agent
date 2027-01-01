@@ -61,9 +61,11 @@ Open **Settings → Secrets and variables → Actions** in that repository. Add 
 | Secrets | `TRACKER_SHEET_ID` | Spreadsheet ID from its URL |
 | Variables | `MAIL_START_DATE` | Optional earlier date for importing historical mail |
 | Variables | `MAIL_TIMEZONE` | Optional IANA timezone for the monthly report, follow-up times, and daily email limit. Default is UTC |
-| Variables | `MAIL_TRACKER_TAB` | Optional tab name. Default is `Mail Agent Test` |
+| Variables | `MAIL_TRACKER_TAB` | Optional tab name. Default is `Mail Agent`. Keep the same value on Render and GitHub. Set it explicitly if your tracker uses `Mail Agent Test` or another name. |
 | Variables | `MAIL_AGENT_WEB_URL` | HTTPS URL of the Render dashboard, included in notifications |
-| Variables | `MAIL_AGENT_SCHEDULE_ENABLED` | Set to `true` when ready for scheduled scans. Leave unset or use `false` during sample testing. |
+| Variables | `MAIL_AGENT_SCHEDULE_ENABLED` | Set to `true` to enable the full scheduled worker. Otherwise scheduled runs refresh the backlog. |
+| Variables | `MAIL_AGENT_RECOVER_TEST_APPROVALS` | Set to `true` to process queued status changes and test-mode sends on scheduled backlog runs. Live approvals stay queued for an explicit approvals run. |
+| Variables | `MAIL_AGENT_MONITOR_REPLIES` | With full worker disabled, set to `true` for scheduled mailbox scans and AI reply drafts. The manual `monitor` option also runs this mode. It sends no email. |
 | Secrets | `RENDER_DEPLOY_HOOK_URL` | Render dashboard deploy hook, used after CI passes |
 
 Enable 2-Step Verification on the sending account and create an app password for the SMTP test. [Google app password setup](https://support.google.com/mail/answer/185833)
@@ -88,6 +90,8 @@ The hard limit is **400 Mail-Agent emails per calendar day**, including reports,
 
 ## Dashboard
 
+Set `MAIL_START_DATE=2026-12-01` to keep December mail visible across month boundaries. **Follow up** lists individual threads due for a first follow-up. **Replies** includes pending messages and draft responses. Choose an email to review a draft or pause follow-ups. **All mail** searches all tracked subjects and addresses. Contact totals count distinct addresses across threads.
+
 Sign in with your dashboard password. Select an application, type an instruction, and click **Preview action**. For example, “called Acme” selects a matching application and proposes marking it called. On a selected application, “don’t follow up” proposes a hold. Open a reply draft to edit it yourself or ask “make it shorter.” Use **Approve** on the review screen to queue the exact action. **Approval activity** shows what the worker did.
 
 The Flask app writes approvals to Sheets and requests an approvals-only run through the GitHub Actions API. That run processes queued dashboard commands and checks for newer replies before sending. It skips application import, backlog reports, and scheduled follow-ups. Test sends use the single `NOTIFICATION_EMAIL` from GitHub Actions.
@@ -96,9 +100,9 @@ For a test that uses no real application, run `prepare-approval-test` from the *
 
 ### Follow-ups from an instruction
 
-Select a waiting application and type what the follow-up should say, such as "follow up and ask them to call me on <number>". Mail-Agent drafts one email for every waiting application with the same subject. With no application selected, "follow up with everyone due" drafts one email per subject, up to 10 subjects. Edit the drafts, untick anyone to leave out, and approve. Each recipient gets a separate reply in the original thread. Each application is limited to two follow-ups.
+Select a waiting application and type what the follow-up should say, such as "follow up and ask them to call me on <number>". Mail-Agent drafts a follow-up for that application. With no application selected, "follow up with everyone due" drafts one email per subject, up to 10 subjects. Edit the drafts, tick the applications to include, and approve. Live delivery uses the original threads. Each application is limited to two follow-ups.
 
-Test mode is the default and sends approved follow-ups to `NOTIFICATION_EMAIL`. To send to the real recipients, set `MAIL_SEND_MODE` to `live` in both places: the GitHub Actions variables and the Render (or local `.env`) settings. Live mode stops the automatic follow-up previews. If previews already ran on your tracker, they count toward the two-follow-up limit, so switch to a new `MAIL_TRACKER_TAB` when going live. Approved replies to people who wrote back still go to the test inbox.
+Test mode is the default and sends approved follow-ups to `NOTIFICATION_EMAIL`. New automatic previews have their own event keys. Real follow-up counts use observed Sent mail and confirmed live sends. If an older tracker row was closed by test previews, check Gmail Sent before returning it to `waiting`. Resolve any older `reserved` event against Gmail Sent before retrying. Approved replies to people who wrote back go to the test inbox.
 
 Approvals are sent by the GitHub Actions worker. Set `GITHUB_ACTIONS_TOKEN` so the dashboard can start it, or run the workflow with `approvals`.
 
@@ -119,5 +123,5 @@ The local dashboard uses the sheet configured in `.env`. For experiments, choose
 1. In Render, create a **Blueprint** for your GitHub repository using the root `render.yaml`. The free web service uses Gunicorn and checks `/healthz`. [Render Blueprint reference](https://render.com/docs/blueprint-spec)
 2. Set `DASHBOARD_PASSWORD` in Render to your private passphrase. Use the same `TRACKER_SHEET_ID`, `MAIL_TRACKER_TAB`, and `NOTIFICATION_EMAIL` as the mail workflow. Enter the service account JSON as raw JSON in Render. For model rewrites, set the Gemini key and optionally the paid OpenAI fallback key. If you use a custom domain, set `WEB_BASE_URL` in Render to that HTTPS origin.
 3. Set `MAIL_AGENT_GITHUB_REPO` to `owner/repo`, `MAIL_AGENT_GITHUB_REF` to the default branch, and `GITHUB_ACTIONS_TOKEN` to a fine-grained token scoped to that repository with **Actions: Read and write**. Render uses the token to request worker runs after approval. [GitHub workflow dispatch permissions](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
-4. Copy the Render service's deploy hook into the `RENDER_DEPLOY_HOOK_URL` GitHub repository secret. After the Python 3.10 and 3.12 tests pass, a default-branch push or manual **Render CI/CD** run requests deployment of that tested commit. Render reports the deployment status in its dashboard. [Render deploy hooks](https://render.com/docs/deploy-hooks)
+4. Copy the Render service's deploy hook into the `RENDER_DEPLOY_HOOK_URL` GitHub repository secret. After the Python 3.10 and 3.12 tests pass, a default-branch push or manual **Render CI/CD** run requests deployment of that tested commit. If the hook is missing, the Actions summary reports that deployment was skipped. When Render finishes, check the deployed commit on the signed-in application dashboard. [Render deploy hooks](https://render.com/docs/deploy-hooks)
 5. Set GitHub's `MAIL_AGENT_WEB_URL` variable to the Render URL. Future notifications will include the dashboard link.

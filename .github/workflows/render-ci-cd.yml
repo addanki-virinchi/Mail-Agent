@@ -39,17 +39,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Request deployment of the tested commit
+      - name: Check deployment configuration
+        id: render
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
         run: |
           if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
-            echo "::notice::Set the RENDER_DEPLOY_HOOK_URL repository secret to enable deployments."
-            exit 0
+            echo "::warning::Render deployment skipped. Configure RENDER_DEPLOY_HOOK_URL."
+            echo "Render deployment skipped because the deploy hook is missing." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Request deployment of the tested commit
+        if: steps.render.outputs.configured == 'true'
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
           if ! curl --fail --silent --output /dev/null --max-time 30 \
             --request POST --url-query "ref=$GITHUB_SHA" "$RENDER_DEPLOY_HOOK_URL"; then
             echo "::error::Render declined the deploy request. Check the repository deploy hook."
             exit 1
           fi
           echo "Render accepted the deployment request."
+          echo "Render accepted the deployment request for $GITHUB_SHA. Check the deployed commit in the dashboard." >> "$GITHUB_STEP_SUMMARY"
