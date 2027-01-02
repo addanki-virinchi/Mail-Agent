@@ -1,8 +1,12 @@
 # Mail-Agent
 
+The home screen suggests a conversation and offers a draft. Type “OK” after reviewing the message or use the send button. Editing creates a new preview. An approval expires after 20 minutes. Recent activity shows the worker result. In test mode, **Send test** goes only to the configured test address.
+
+Use **Profile** to save verified facts and an approved PDF up to 3 MB in the private tracker. Anyone with access to the spreadsheet can read them. When a summary indicates a résumé request, review the attachment label before approving. Changing the PDF invalidates the previous attachment approval.
+
 ## Phone workflow and test mode
 
-GitHub Actions checks Gmail at minutes 07 and 37. Scheduled runs can start late. The worker reads Sent and All Mail from 1 December 2026 by default and includes future mail. It processes up to ten incoming messages per pass. Gemini summarizes messages and drafts responses using the original sent email when available. Fill in verified facts in `profile.md` for personalized responses. Set `OPENAI_API_KEY` in both GitHub and Render to enable fallback on transient Gemini errors.
+GitHub Actions checks Gmail at minutes 07 and 37. Scheduled runs can start late. The worker reads Sent and All Mail from 1 December 2026 by default and includes future mail. It processes up to ten incoming messages per pass. Scheduled monitoring emails the notification inbox when new drafts are ready. Gemini uses the original email when available. Paid fallback is disabled by default and requires both `ALLOW_PAID_FALLBACK=true` and an OpenAI API key.
 
 1. Start with `MAIL_SEND_MODE=test` in GitHub and Render. Set `MAIL_AGENT_MONITOR_REPLIES=true` for monitoring and drafting without automatic email. Set `MAIL_AGENT_SCHEDULE_ENABLED=true` when ready to test the complete worker with previews delivered to `NOTIFICATION_EMAIL`.
 2. Open **Follow up** for due conversations. **Replies** includes incoming messages. **Drafts** shows replies awaiting approval. **Sent** lists conversations with recorded sends, and **Paused** shows stopped contacts. **Chat with Agent** accepts requests such as “Show positive responses” and “Follow up with everyone I emailed last week”. Select a conversation first for individual instructions or rewrites.

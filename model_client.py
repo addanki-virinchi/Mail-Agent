@@ -87,7 +87,7 @@ def _generate_text(
         logger.info("Gemini model %s answered.", gemini_model)
         return text
 
-    if gemini_only:
+    if gemini_only or os.getenv("ALLOW_PAID_FALLBACK", "").casefold() != "true":
         raise ModelError(failure)
 
     logger.warning("%s Trying OpenAI.", failure)

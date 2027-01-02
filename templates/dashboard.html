@@ -85,6 +85,9 @@
       </form>
       {% endif %}
       {% if draft and draft.summary %}<p class="summary">{{ draft.summary }}</p>{% endif %}
+      {% if selected and selected.id not in pending and (can_reply or selected.status == 'waiting') %}
+      <a class="button" href="{{ url_for('dashboard', view='chat', focus=selected.id) }}">Open in chat</a>
+      {% endif %}
       <details {% if not selected %}open{% endif %}><summary>Tell the agent what to do</summary>
       {% if view == 'chat' %}<p>Try “Follow up with everyone I emailed last week”, “Show positive replies” or “Pause Acme”. Select a message to give instructions about that conversation.</p>{% endif %}
       <form method="post" action="{{ url_for('preview') }}">

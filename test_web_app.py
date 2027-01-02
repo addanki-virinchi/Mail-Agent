@@ -9,6 +9,7 @@ import httpx
 
 from mail_backlog import Backlog
 from mail_controls import Draft
+from owner_profile import Profile
 from mail_tracker import Application
 from web_app import _dispatch_worker, create_app
 
@@ -28,6 +29,7 @@ class WebAppTests(unittest.TestCase):
         })
         self.client = self.app.test_client()
         self.store = Mock()
+        self.store.profile = Profile()
         self.store.applications.return_value = {APP.id: APP}
         self.store.drafts.return_value = {APP.id: DRAFT}
         self.store.commands.return_value = []
@@ -79,6 +81,44 @@ class WebAppTests(unittest.TestCase):
         self.sign_in()
         self.app.config["DASHBOARD_PASSWORD"] = "rotated-test-passphrase"
         self.assertEqual(self.client.get("/dashboard").status_code, 302)
+
+    def chat(self, message, token=""):
+        return self.client.post("/chat", data={"csrf": "test-csrf", "message": message,
+                                                "mid": APP.id, "token": token}).get_json()
+
+    def test_chat_approval_requires_exact_current_preview(self):
+        self.sign_in()
+        self.assertIn("Open a draft", self.chat("ok")["answer"])
+        self.assertIn(b"Mail assistant", self.client.get("/dashboard").data)
+        first = self.chat("Show draft")
+        with patch("chat.generate_text", return_value="New wording."):
+            edited = self.chat("Make it shorter", first["token"])
+        self.assertIn("changed", self.chat("yes", first["token"])["answer"])
+        self.store.enqueue.assert_not_called()
+        with patch("web_app._dispatch_worker", return_value=True):
+            self.chat("Okay, send it", edited["token"])
+            self.chat("OK", edited["token"])
+        self.store.enqueue.assert_called_once()
+        self.assertEqual(self.store.enqueue.call_args.args[0].text, "New wording.")
+
+    def test_chat_checks_attachment_and_revision(self):
+        self.sign_in()
+        self.store.drafts.return_value = {APP.id: replace(DRAFT, summary="Requests your resume.")}
+        self.store.profile = Profile("Profile", b"first")
+        preview = self.chat("Review draft")
+        self.assertEqual(preview["proposal"]["pdf"], self.store.profile.fingerprint)
+        self.store.profile = Profile("Profile", b"second")
+        self.assertIn("changed", self.chat("yes", preview["token"])["answer"])
+        self.store.drafts.return_value = {APP.id: replace(DRAFT, revision="new")}
+        self.assertIn("new reply", self.chat("yes", preview["token"])["answer"])
+        self.store.enqueue.assert_not_called()
+
+    def test_profile_page_and_skip(self):
+        self.sign_in()
+        self.assertIn(b"Approved", self.client.get("/profile").data)
+        preview = self.chat("Review draft")
+        self.assertEqual(self.chat("skip", preview["token"])["skip"], APP.id)
+        self.store.enqueue.assert_not_called()
 
     def test_typed_stop_is_previewed_before_queue_or_dispatch(self):
         self.sign_in()

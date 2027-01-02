@@ -33,6 +33,17 @@ def email_at(mid, stamp, *, author, to=SETTINGS.sender, other=""):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_test_attachment_is_only_sent_to_notification_inbox(self):
+        with patch("gmail_mailbox.smtplib.SMTP_SSL") as smtp:
+            deliver = smtp.return_value.__enter__.return_value.send_message
+            deliver.return_value = {}
+            send_test_email(SETTINGS.sender, SETTINGS.password, SETTINGS.recipient,
+                            "Test", "Body", pdf=b"approved bytes")
+        message, _, recipients = deliver.call_args.args
+        self.assertEqual(recipients, [SETTINGS.recipient])
+        attachment, = message.iter_attachments()
+        self.assertEqual(attachment.get_payload(decode=True), b"approved bytes")
+
     def test_automatic_followup_requires_opt_in_and_sends_once(self):
         self.worker.settings = replace(SETTINGS, live=True)
         self.tracker.events[f"digest:{NOW.date()}"] = Event(2, "sent", NOW.replace(hour=8))

@@ -12,6 +12,7 @@ from functools import wraps
 from pathlib import Path
 
 import gspread
+from chat import install_chat
 import httpx
 from dotenv import load_dotenv
 from flask import (
@@ -26,6 +27,7 @@ from mail_backlog import business_days_after, contact_addresses
 from mail_controls import Command, Controls, FOLLOWUP_ACTION, REPLY_STATUSES, STOP_ACTIONS
 from mail_tracker import DEFAULT_TRACKER_TAB, open_book
 from model_client import ModelError, generate_text
+from owner_profile import Profile
 
 ROOT = Path(__file__).resolve().parent
 OWNER = "owner"
@@ -182,7 +184,7 @@ def _draft_followups(applications, selected, instruction: str) -> list[dict]:
             else "No waiting applications are due. Select one to follow up early."
         )
     rules = (ROOT / "instructions.md").read_text(encoding="utf-8")
-    profile = (ROOT / "profile.md").read_text(encoding="utf-8")
+    profile = _controls().profile.facts or (ROOT / "profile.md").read_text(encoding="utf-8")
     originals = _originals(items)
     return [
         {
@@ -248,7 +250,7 @@ def create_app(test_config=None) -> Flask:
     ).rstrip("/")
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("FLASK_SECRET_KEY") or secrets.token_hex(32),
-        MAX_CONTENT_LENGTH=262_144,
+        MAX_CONTENT_LENGTH=4 * 1024 * 1024,
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
         SESSION_COOKIE_SECURE=base_url.startswith("https://"),
         SESSION_COOKIE_HTTPONLY=True,
@@ -261,6 +263,8 @@ def create_app(test_config=None) -> Flask:
         app.config.update(test_config)
     signer = URLSafeTimedSerializer(app.secret_key, salt="mail-agent-approval")
     followup_signer = URLSafeTimedSerializer(app.secret_key, salt="mail-agent-followup")
+    install_chat(app, lambda: _controls(), _login_required, _csrf, _require_csrf,
+                 lambda: _dispatch_worker(), _live, _draft_followups)
 
     def queued(message: str):
         if _dispatch_worker():
@@ -330,7 +334,7 @@ def create_app(test_config=None) -> Flask:
                and (not backlog or item.sent.date() >= backlog.start)]
         replies = [item for item in applications if item.id in pending or
                    item.status.strip().casefold() in REPLY_STATUSES | {"needs review", "bounced", "rejected"}]
-        view = request.args.get("view", "due")
+        view = request.args.get("view", "due" if selected else "chat")
         drafts = store.drafts()
         delivered = {(cmd.application_id, cmd.revision) for cmd in history
                      if cmd.state in {"queued", "done"} and cmd.action == ("send live reply" if _live() else "send reply")}
@@ -347,6 +351,25 @@ def create_app(test_config=None) -> Flask:
         query = request.args.get("q", "").strip().casefold()
         results = [item for item in views[view] if query in f"{item.role} {item.contact} {item.company}".casefold()]
         draft = drafts.get(selected.id) if selected else None
+        if view == "chat":
+            focus = next((item for item in applications if item.id == request.args.get("focus")), None)
+            choices = ready[:25] + due[:25]
+            if focus and focus.id not in pending and (focus in ready or _waiting(focus)):
+                choices = [focus] + [item for item in choices if item.id != focus.id]
+            elif request.args.get("focus"):
+                flash("That conversation is no longer available for drafting.")
+                choices = []
+            suggestions = [
+                {"mid": item.id, "subject": item.role, "contact": item.contact,
+                 "summary": drafts[item.id].summary if item in ready else "",
+                 "kind": "reply" if item in ready else "followup"}
+                for item in choices
+            ]
+            return render_template("chat.html", suggestions=suggestions, history=commands, backlog=backlog,
+                                   due_count=len(due), draft_count=len(ready), reply_count=len(replies),
+                                   live=_live(), csrf=_csrf(), owner=OWNER, names=names,
+                                   recipient=os.getenv("NOTIFICATION_EMAIL", "your test inbox"),
+                                   deployed_commit=app.config["DEPLOYED_COMMIT"])
         return render_template(
             "dashboard.html", applications=results, selected=selected, draft=draft,
             view=view, query=query, due_count=len(due), reply_count=len(replies), pending=pending,
@@ -416,13 +439,19 @@ def create_app(test_config=None) -> Flask:
         except (ValueError, ModelError) as exc:
             flash(str(exc))
             return redirect(url_for("dashboard", application=selected))
+        command_id = secrets.token_urlsafe(18)
+        attach = False
+        if action in {"send reply", "send live reply"} and isinstance(store.profile, Profile):
+            attach = store.profile.requested(store.drafts()[application.id].summary)
+            if attach:
+                command_id += ":pdf:" + store.profile.fingerprint
         approval = dict(
-            id=secrets.token_urlsafe(18), action=action, application_id=application.id,
+            id=command_id, action=action, application_id=application.id,
             revision=revision, text=text, owner=OWNER,
         )
         return render_template(
             "preview.html", application=application, action=action, label=ACTION_LABELS[action],
-            text=text, token=signer.dumps(approval), csrf=_csrf(),
+            text=text, token=signer.dumps(approval), csrf=_csrf(), attach=attach,
             recipient=os.environ.get("NOTIFICATION_EMAIL", ""), owner=OWNER,
         )
 

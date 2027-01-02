@@ -15,7 +15,7 @@ class ModelClientTests(unittest.TestCase):
     def setUp(self):
         environment = patch.dict(
             os.environ,
-            {"GEMINI_API_KEY": "test-only", "OPENAI_API_KEY": "test-only"},
+            {"GEMINI_API_KEY": "test-only", "OPENAI_API_KEY": "test-only", "ALLOW_PAID_FALLBACK": "true"},
             clear=True,
         )
         environment.start()
@@ -82,6 +82,12 @@ class ModelClientTests(unittest.TestCase):
         self.openai.assert_not_called()
 
     def test_gemini_only_never_calls_openai(self):
+        os.environ.pop("ALLOW_PAID_FALLBACK")
+        self.gemini.side_effect = errors.ClientError(429, {})
+        with self.assertRaises(model_client.ModelError):
+            model_client.generate_text("test")
+        self.openai.assert_not_called()
+        os.environ["ALLOW_PAID_FALLBACK"] = "true"
         self.gemini.side_effect = errors.ClientError(429, {})
         with self.assertRaisesRegex(model_client.ModelError, "HTTP 429"):
             model_client.generate_text("test", gemini_only=True)

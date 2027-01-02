@@ -1,0 +1,36 @@
+{% extends 'base.html' %}
+{% block title %}Chat · Mail-Agent{% endblock %}
+{% block layout %}conversation{% endblock %}
+{% block content %}
+<div class="chatbar">
+  <div><strong>Mail assistant</strong><small>{% if backlog and backlog.refreshed %}Last scan {{ backlog.refreshed.replace('T',' ') }}{% else %}Waiting for a scan{% endif %}</small></div>
+  <span class="mode">{{ 'Live' if live else 'Test mode' }}</span>
+</div>
+<section class="thread" id="thread" aria-live="polite">
+  <article class="bubble">
+    <strong>Here’s what needs your attention</strong>
+    <div class="totals">
+      {% for view, count, name in [('drafts',draft_count,'Drafts'),('replies',reply_count,'Replies'),('due',due_count,'Follow-ups')] %}
+      <a href="/dashboard?view={{ view }}"><b>{{ count }}</b>{{ name }}</a>
+      {% endfor %}
+    </div>
+    {% if not live %}<small>Approvals send only to {{ recipient }}.</small>{% endif %}
+  </article>
+  {% if deployed_commit %}<details class="activity"><summary>Service details</summary>Deployed commit <code>{{ deployed_commit }}</code></details>{% endif %}
+  {% if history %}
+  <details class="activity"><summary>Recent activity · {{ history[0].state|capitalize }}</summary>
+  {% for cmd in history %}<p>{{ names.get(cmd.application_id,'') }}<br><b>{{ cmd.state|capitalize }}</b> {{ cmd.result }}</p>{% endfor %}
+  </details>
+  {% endif %}
+</section>
+<div class="compose">
+  <form id="message" action="/preview" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <textarea rows="1" name="instruction" maxlength="4000" aria-label="Message Mail-Agent" placeholder="Ask about your mail…" required></textarea>
+    <button aria-label="Submit message">↑</button>
+  </form>
+  <nav><a href="/" aria-current="page">Chat</a><a href="/dashboard?view=all">Inbox</a><a href="/dashboard?view=due">Follow up</a><a href="/dashboard?view=paused">Paused</a><a href="/dashboard?view=sent">Sent</a></nav>
+</div>
+<script type="application/json" id="suggestions">{{ suggestions|tojson }}</script>
+<script defer src="/static/chat.js"></script>
+{% endblock %}

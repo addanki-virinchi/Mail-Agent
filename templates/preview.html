@@ -5,6 +5,7 @@
 <section class="card">
   <h1>Review approval</h1>
   <h2>{{ label }}</h2>
+  {% if attach %}<p>Attachment · Resume.pdf</p>{% endif %}
   <p class="muted">{{ application.role }} · {{ application.contact }}</p>
   {% if action == 'send live reply' %}
     <p class="notice">Live reply to {{ application.contact }}</p>

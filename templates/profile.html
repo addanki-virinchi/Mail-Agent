@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block layout %}narrow{% endblock %}
+{% block content %}
+<form class="card" method="post" enctype="multipart/form-data">
+  <a href="/">← Chat</a>
+  <h1>My profile</h1>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label for="facts">Facts the agent can use in drafts</label>
+  <textarea id="facts" name="facts" maxlength="4000" rows="9" placeholder="Skills, experience, availability, notice period, preferred signature…">{{ profile.facts }}</textarea>
+  <label for="resume">Approved résumé · PDF up to 3 MB</label>
+  {% if profile.pdf %}<p>Resume.pdf saved · {{ profile.pdf|length // 1024 }} KB</p>
+  <label><input type="checkbox" name="remove"> Remove saved PDF</label>{% endif %}
+  <input id="resume" type="file" name="resume" accept="application/pdf">
+  <p class="hint">Your profile and PDF are stored in the tracker spreadsheet. Gemini receives profile facts for drafting. Requested attachments appear in chat before approval.</p>
+  <button>Save profile</button>
+</form>
+{% endblock %}

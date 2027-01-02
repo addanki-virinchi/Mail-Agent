@@ -5,10 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Mail-Agent{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='chat.css') }}">
+  <script>document.documentElement.dataset.theme = localStorage.getItem('mailTheme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')</script>
 </head>
 <body>
   <header class="masthead">
     <a class="brand" href="{{ url_for('index') }}"><span aria-hidden="true">✉</span> Mail-Agent</a>
+    <div class="tools">
+    {% if owner %}<a href="/profile">Profile</a>{% endif %}
+    <button class="theme" type="button" aria-label="Switch light or dark theme" onclick="localStorage.setItem('mailTheme', document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')">◐</button>
     {% if owner %}
       <div class="account">
         {% if csrf %}
@@ -19,6 +24,7 @@
         {% endif %}
       </div>
     {% endif %}
+    </div>
   </header>
   <main class="{% block layout %}shell{% endblock %}">
     {% for message in get_flashed_messages() %}

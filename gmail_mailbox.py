@@ -182,7 +182,7 @@ class Gmail:
         raise ValueError("The original email is unavailable in Sent.")
 
 
-def send_test_email(sender: str, password: str, recipient: str, subject: str, body: str):
+def send_test_email(sender: str, password: str, recipient: str, subject: str, body: str, *, pdf=None):
     """The test recipient is the only SMTP recipient and the only To header."""
     message = EmailMessage()
     message["From"] = sender
@@ -190,6 +190,8 @@ def send_test_email(sender: str, password: str, recipient: str, subject: str, bo
     message["Subject"] = subject
     message[AGENT_HEADER] = "test"
     message.set_content(body)
+    if pdf:
+        message.add_attachment(pdf, maintype="application", subtype="pdf", filename="Resume.pdf")
     _deliver(sender, password, message, [recipient])
 
 
@@ -198,7 +200,7 @@ def reply_subject(subject: str) -> str:
     return subject if subject.casefold().startswith("re:") else f"Re: {subject}"
 
 
-def send_followup(sender: str, password: str, recipients: list[str], subject: str, parent_id: str, body: str):
+def send_followup(sender: str, password: str, recipients: list[str], subject: str, parent_id: str, body: str, *, pdf=None):
     """A real reply in the original thread. No agent header, so the next scan counts it as a follow-up."""
     message = EmailMessage()
     message["From"] = sender
@@ -207,6 +209,8 @@ def send_followup(sender: str, password: str, recipients: list[str], subject: st
     message["In-Reply-To"] = parent_id
     message["References"] = parent_id
     message.set_content(body)
+    if pdf:
+        message.add_attachment(pdf, maintype="application", subtype="pdf", filename="Resume.pdf")
     _deliver(sender, password, message, recipients)
 
 

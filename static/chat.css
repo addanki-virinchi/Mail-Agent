@@ -1,0 +1,51 @@
+html { --wash:#e5f1eb; --paper:#f2f6f4; --shadow:0 3px 12px #13342b08; }
+html[data-theme=dark] {
+  color-scheme:dark; --ink:#e8f1ed; --muted:#aec4bd; --line:#334943;
+  --panel:#192923; --paper:#101b18; --accent:#92e5bd; --wash:#263e36;
+  background:var(--paper); color:var(--ink);
+}
+body { background:var(--paper); color:var(--ink); }
+.masthead { background:var(--panel); min-height:58px; padding-block:8px; }
+.tools,.chatbar,.choices,.compose form,.compose nav,.totals {display:flex;align-items:center;gap:10px}
+.tools {font-size:.87rem}
+.theme {background:none;border:0;color:var(--ink);font-size:1.5rem;padding:3px 6px}
+.theme:hover {background:var(--wash)}
+.conversation {max-width:760px;margin:auto;height:calc(100dvh - 60px);display:flex;flex-direction:column}
+.chatbar {justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line)}
+.conversation small {display:block;color:var(--muted);font-size:.8rem;line-height:1.45}
+.thread {overflow-y:auto;flex:1;padding:18px;scroll-behavior:smooth}
+.bubble {padding:16px 18px;background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow);
+  width:fit-content;max-width:94%;border-radius:19px 19px 19px 4px;margin-bottom:15px;
+  overflow-wrap:anywhere;line-height:1.5;white-space:pre-line}
+.bubble:first-child {width:100%;max-width:100%}
+.bubble p {margin:.65rem 0}
+.mine {margin-left:auto;border-radius:19px 19px 4px 19px;background:var(--wash)}
+.totals {margin:12px 0;gap:7px}
+.totals a {flex:1;background:var(--paper);border-radius:10px;text-decoration:none;padding:10px;font-size:.8rem}
+.totals b {font-size:1.35rem;display:block;font-variant-numeric:tabular-nums}
+.activity {margin:0 0 16px;font-size:.85rem;color:var(--muted);overflow-wrap:anywhere}
+.activity summary {cursor:pointer;padding:5px 0}
+.letter {white-space:pre-wrap;margin:12px 0;padding:14px;border-radius:10px;background:var(--paper)}
+.choices {flex-wrap:wrap;gap:6px;margin-top:12px}
+.choices button {border-radius:22px;min-height:42px;font-size:.88rem;padding-inline:14px}
+.choices button:not(:first-child) {background:transparent;color:var(--accent);border-color:var(--line)}
+.compose {padding:10px 14px max(8px,env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--line)}
+.compose form {border:1px solid var(--line);border-radius:24px;padding:5px;background:var(--paper)}
+.compose textarea {margin:0;resize:none;border:none;background:transparent;min-width:0;font-size:16px}
+.compose button {font-size:1.4rem;border-radius:50%;min-width:44px;height:44px;padding:0}
+.compose nav {justify-content:space-around;gap:4px;padding-top:8px}
+.compose nav a {font-size:.82rem;padding:8px 2px;text-decoration:none;color:var(--muted)}
+.compose [aria-current] {font-weight:700;color:var(--accent)}
+[data-theme=dark] :is(.mode,.status,.notice,.summary,.message-preview,.application-list a:hover,.application-list a[aria-current],input,textarea) {background:var(--wash);color:var(--ink)}
+[data-theme=dark] :is(button:not(.text-button,.theme),.button,.brand span,.tabs a[aria-current]) {background:#27704e;color:white}
+.card input[type=file] {max-width:100%;margin-block:14px}
+.card h1 {margin-top:18px}
+@media(max-width:520px){
+ .thread {padding:12px}
+ .bubble {padding:13px;font-size:.94rem}
+ .masthead {gap:6px;padding-inline:12px}
+ .tools {gap:5px}
+ .totals a {padding:8px 6px}
+ .choices button {padding-inline:10px}
+ .conversation .mode {flex-shrink:0}
+}

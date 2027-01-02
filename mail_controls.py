@@ -1,6 +1,8 @@
 """Shared Google Sheets queue for user approvals and reply drafts."""
 
 from dataclasses import dataclass
+from functools import cached_property
+from owner_profile import load_profile
 
 from mail_backlog import BACKLOG_HEADERS, Backlog
 from mail_tracker import TRACKER_HEADERS, _tab, read_applications
@@ -35,10 +37,16 @@ class Command:
 
 class Controls:
     def __init__(self, book, name: str):
+        self.book = book
+        self.name = name
         self.apps = _tab(book, name, TRACKER_HEADERS)
         self.draft_tab = _tab(book, f"{name} Drafts", DRAFT_HEADERS)
         self.queue = _tab(book, f"{name} Approvals", COMMAND_HEADERS)
         self.backlog_tab = _tab(book, f"{name} Backlog", BACKLOG_HEADERS)
+
+    @cached_property
+    def profile(self):
+        return load_profile(self.book, self.name)
 
     def applications(self):
         return read_applications(self.apps)
